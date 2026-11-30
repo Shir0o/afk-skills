@@ -22,7 +22,7 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
 - **Owner Filter (`--owner`)**:
   - Optional in multi-repo mode. When scanning a broad root such as `$HOME` without `--owner`, auto-detect the authenticated GitHub login via `gh api user --jq .login` so third-party clones are skipped. Pass `--owner any` to disable remote owner filtering.
 - **Exclusions (`--exclude`)**:
-  - Always skip dotfiles/hidden directories, OS/cache directories (`Library`, `Pictures`, `Music`, `Movies`, `node_modules`), non-UI/tool repos, and any repo whose `AGENTS.md` or `PROJECT.md` opts out of screenshots or UI audits. Merge any caller-supplied `--exclude` entries.
+  - Always skip dotfiles/hidden directories, OS/cache directories (`Library`, `Pictures`, `Music`, `Movies`, `node_modules`), archived GitHub repositories (`isArchived: true` — read-only and cannot accept branches or PRs, skipped automatically in both multi-repo discovery and single-repo mode), non-UI/tool repos, and any repo whose `AGENTS.md` or `PROJECT.md` opts out of screenshots or UI audits. Merge any caller-supplied `--exclude` entries.
 - **Rotation & State (`--limit`, `--all`, `--state-file`)**:
   - In multi-repo mode, persist `{"last_audited_at": {"<repo-name>": "<ISO-8601 UTC timestamp>"}}` in `--state-file` (default: `${XDG_CONFIG_HOME:-~/.config}/afk-ui-ux-loop/state.json`), selecting the `N` oldest repositories (default: `5`, or all with `--all`).
 - **Cutoff & Concurrency (`--cutoff`, `--concurrency`)**:
@@ -68,11 +68,19 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
 ## Phase 0 — Target Resolution, Discovery & Rotation (Orchestrator)
 
 1. **Resolve target repositories**:
-   - **Single-repo mode** (default inside a git repo without `--root`, or when `--repo <path|name>` is passed): target that repository directly.
+   - **Single-repo mode** (default inside a git repo without `--root`, or when `--repo <path|name>` is passed): verify the target repository is not archived on GitHub before auditing (`gh repo view --json isArchived --jq .isArchived 2>/dev/null` from inside the repo — skip/abort cleanly if `true`). Otherwise, target that repository directly.
    - **Multi-repo mode** (when `--root <dir>` is passed, or when invoked outside a git repo): scan `<dir>` (depth 1):
      ```bash
      ROOT_DIR="${ROOT_DIR:-$HOME}"
      OWNER="${OWNER:-$(gh api user --jq .login 2>/dev/null || true)}"
+     if [ -z "$OWNER" ]; then
+       echo "Offline or unauthenticated with GitHub; skipping run."
+       exit 0
+     fi
+     ACTIVE_REPOS=""
+     if [ "$OWNER" != "any" ]; then
+       ACTIVE_REPOS=$(gh repo list "$OWNER" --no-archived --limit 200 --json nameWithOwner --jq '.[].nameWithOwner' 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+     fi
      for dir in "$ROOT_DIR"/*/; do
        [ -d "$dir/.git" ] || continue
        dir="${dir%/}"
@@ -82,10 +90,20 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
        esac
        # Also skip any caller-supplied --exclude names and non-UI / opt-out repos
        remote=$(git -C "$dir" remote get-url origin 2>/dev/null || true)
-       if [ -n "$OWNER" ] && [ "$OWNER" != "any" ]; then
+       if [ "$OWNER" != "any" ]; then
          case "$remote" in
            *"$OWNER/"*|*"$OWNER:"*) ;;
            *) continue ;;
+         esac
+         case "$remote" in
+           *github.com[:/]*)
+             nwo=$(printf '%s\n' "$remote" | sed -E 's#^.*github\.com[:/]##; s#\.git$##' | tr '[:upper:]' '[:lower:]')
+             if [ -n "$ACTIVE_REPOS" ]; then
+               printf '%s\n' "$ACTIVE_REPOS" | grep -Fqx "$nwo" || continue
+             elif [ "$(gh repo view "$nwo" --json isArchived --jq .isArchived 2>/dev/null || true)" = "true" ]; then
+               continue
+             fi
+             ;;
          esac
        fi
        if [ -f "$dir/pubspec.yaml" ] || [ -f "$dir/package.json" ]; then
