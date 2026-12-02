@@ -16,7 +16,8 @@ This repository provides complementary autonomous skills:
 | **`afk-ship`** | [`skills/afk-ship/SKILL.md`](skills/afk-ship/SKILL.md) | **Fast-track PR & merge runner**: For when implementation is already finished in a worktree or branch. Verifies commits/gates, pushes branch, drafts PR via `/pr`, watches CI (auto-fixing up to 3 cycles), squash-merges, syncs `main`, and deletes worktree. |
 | **`afk-issue-loop`** | [`skills/afk-issue-loop/SKILL.md`](skills/afk-issue-loop/SKILL.md) | **Backlog batch loop**: Continuously processes issues across your GitHub repository (triages unlabeled issues, implements `ready-for-agent` issues in serial or parallel worktrees, PRs, watches CI, squash-merges, and repeats). |
 | **`afk-ui-ux-loop`** | [`skills/afk-ui-ux-loop/SKILL.md`](skills/afk-ui-ux-loop/SKILL.md) | **Visual UI/UX & E2E audit loop**: Audits a single repo or rotates across multi-repo workspaces via LRU state, runs multi-viewport screenshot & interactive click-through checks (Flutter widget goldens / optional emulator or Web DevTools MCP), ships one surgical UI/UX fix via PR, watches CI, squash-merges, and advances Release Please workflows when present. |
-| **`afk-email-triage`** | [`skills/afk-email-triage/SKILL.md`](skills/afk-email-triage/SKILL.md) | **Tech alert email triage & remediation**: Scans Gmail inbox for unaddressed tech alerts (GitGuardian, Sentry, CI/security), maps each to its local repo, implements fixes in isolated worktrees (optionally via `--code-cmd`), opens PRs, watches CI, squash-merges, and archives resolved emails. |
+| **`afk-email-triage`** | [`skills/afk-email-triage/SKILL.md`](skills/afk-email-triage/SKILL.md) | **Tech alert email triage & remediation**: Scans Gmail inbox for unaddressed tech alerts (GitGuardian, Sentry, CI/security), maps each to its local repo, implements fixes in isolated worktrees (optionally via `--code-cmd` or `--ssh-host`), opens PRs, watches CI, squash-merges, and archives resolved emails. |
+| **`afk-retro`** | [`skills/afk-retro/SKILL.md`](skills/afk-retro/SKILL.md) | **Monthly agent retrospective**: Collects session telemetry across Antigravity, OpenCode, and Claude Code, audits steering files, writes a prioritized markdown report, and optionally opens a review PR for safe steering updates (supports `--ssh-host`). |
 
 ---
 
@@ -171,10 +172,29 @@ Use this to scan your Gmail inbox for unaddressed technical alerts (GitGuardian,
 
 ```bash
 # Triage inbox tech alerts across repos under ~
-run afk-email-triage --root ~ --code-cmd "opencode run -m opencode-go/deepseek-v4.1-flash" --admin-merge
+run afk-email-triage --root ~ --code-cmd "opencode run -m <provider/model>" --admin-merge
+
+# Offload coding CLI execution to a remote SSH host
+run afk-email-triage --root ~ --ssh-host <ssh-host> --remote-root ~/repos --code-cmd "opencode run -m <provider/model>" --admin-merge
 
 # Preview matches without editing or archiving
 run afk-email-triage --root ~ --dry-run
+```
+
+---
+
+## 6. `afk-retro` (Autonomous Agent Retrospective)
+
+Use this on a schedule or manually to audit recent coding sessions across Antigravity, OpenCode, and Claude Code, save a prioritized retrospective report, and optionally propose safe global steering updates via PR.
+
+### Usage
+
+```bash
+# Run retrospective across the last 10 sessions
+run afk-retro --limit 10
+
+# Offload analysis and steering PR drafting to a remote SSH host
+run afk-retro --limit 10 --ssh-host <ssh-host> --code-cmd "opencode run -m <provider/model>" --pr-steering
 ```
 
 ---
@@ -233,6 +253,14 @@ curl -fsSL https://raw.githubusercontent.com/Shir0o/afk-skills/main/skills/afk-u
 mkdir -p .agents/skills/afk-email-triage
 curl -fsSL https://raw.githubusercontent.com/Shir0o/afk-skills/main/skills/afk-email-triage/SKILL.md \
   -o .agents/skills/afk-email-triage/SKILL.md
+
+# Install afk-retro
+mkdir -p .agents/skills/afk-retro/scripts
+curl -fsSL https://raw.githubusercontent.com/Shir0o/afk-skills/main/skills/afk-retro/SKILL.md \
+  -o .agents/skills/afk-retro/SKILL.md
+curl -fsSL https://raw.githubusercontent.com/Shir0o/afk-skills/main/skills/afk-retro/scripts/collect_telemetry.py \
+  -o .agents/skills/afk-retro/scripts/collect_telemetry.py
+chmod +x .agents/skills/afk-retro/scripts/collect_telemetry.py
 ```
 
 ---

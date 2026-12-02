@@ -1,7 +1,7 @@
 ---
 name: afk-email-triage
-description: "Autonomous inbox triage and end-to-end remediation for technical alert emails (GitGuardian, Sentry, GitHub/CI/security, cloud error alerts): scans Gmail inbox, filters out already-addressed alerts, maps each issue to its local repository, delegates implementation to an external coding CLI (e.g. opencode run -m opencode-go/deepseek-v4.1-flash) or native tools, runs lightweight static checks, opens a PR, watches CI (auto-fixing up to 3 cycles), squash-merges once green, cleans up the worktree/branch, and archives resolved emails."
-argument: "[optional: --query <gmail-query>, --max-emails <N> (default: 20), --root <dir> (default: $HOME), --owner <user|org|any>, --code-cmd <cmd>, --concurrency <N> (default: 2), --cutoff <HH:MM>, --admin-merge, --dry-run]"
+description: "Autonomous inbox triage and end-to-end remediation for technical alert emails (GitGuardian, Sentry, GitHub/CI/security, cloud error alerts): scans Gmail inbox, filters out already-addressed alerts, maps each issue to its local repository, delegates implementation to an external coding CLI (locally or sideloaded over SSH) or native tools, runs lightweight static checks, opens a PR, watches CI (auto-fixing up to 3 cycles), squash-merges once green, cleans up the worktree/branch, and archives resolved emails."
+argument: "[optional: --query <gmail-query>, --max-emails <N> (default: 20), --root <dir> (default: $HOME), --owner <user|org|any>, --code-cmd <cmd>, --ssh-host <host>, --remote-root <dir> (default: ~/repos), --concurrency <N> (default: 2), --cutoff <HH:MM>, --admin-merge, --dry-run]"
 ---
 
 # AFK Email Triage
@@ -24,8 +24,9 @@ Autonomous inbox triage and end-to-end remediation loop for technical alert emai
 - **Repository Root & Owner (`--root`, `--owner`)**:
   - `--root <dir>`: Directory to scan at depth 1–2 for local git repositories (default: `$HOME`).
   - `--owner <user|org|any>`: GitHub owner filter on `origin` remote. When scanning `$HOME` without `--owner`, auto-detect the authenticated GitHub login via `gh api user --jq .login`. Pass `--owner any` to disable remote owner filtering.
-- **External Coding CLI (`--code-cmd`)**:
-  - Optional command prefix for delegating code reading, fix implementation, and static-gate remediation (e.g. `opencode run -m opencode-go/deepseek-v4.1-flash`). When omitted, use native file-editing tools directly.
+- **External Coding CLI & Remote SSH Offload (`--code-cmd`, `--ssh-host`, `--remote-root`)**:
+  - `--code-cmd <cmd>`: Optional command prefix for delegating code reading, fix implementation, and static-gate remediation (e.g. `opencode run -m <provider/model>`). When omitted, use native file-editing tools directly.
+  - `--ssh-host <host>` & `--remote-root <dir>`: Optional SSH host and remote repository directory (default: `~/repos` when `--ssh-host` is set). When provided, run worktree creation, `--code-cmd`, lightweight static checks, commit, push, and worktree teardown on `ssh <host>` inside `<remote-root>/<repo>` while the local orchestrator handles Gmail scanning, CI watching, merging, and archiving.
 - **Concurrency & Cutoff (`--concurrency`, `--cutoff`)**:
   - `--concurrency <N>`: Maximum concurrent per-issue workers (default: `2`).
   - `--cutoff <HH:MM>`: Optional local-time stop cutoff; do not dispatch new issue workers past this time.
@@ -109,12 +110,13 @@ Autonomous inbox triage and end-to-end remediation loop for technical alert emai
 Execute for each unaddressed `(repo, issue)` group (up to `--concurrency` workers at a time, respecting `--cutoff`):
 
 1. **Create an isolated worktree**:
+   - When `--ssh-host <host>` is set, execute steps 1–3 on `ssh <host>` inside `<remote-root>/<repo>` (cloning from `origin` if not yet present and syncing `origin/$DEFAULT_BRANCH` first); otherwise run locally in the repository checkout.
    ```bash
    git worktree add .worktrees/email-<slug> -b fix/<service>-<slug> "origin/$DEFAULT_BRANCH"
    ```
 2. **Implement the surgical fix**:
    - Read the repo's `AGENTS.md` / `CONTEXT.md` (if present) for repo-specific conventions and static gate commands.
-   - If `--code-cmd` is configured (e.g. `opencode run -m opencode-go/deepseek-v4.1-flash`), run it inside `.worktrees/email-<slug>` with a concise, self-contained prompt containing:
+   - If `--code-cmd` is configured (e.g. `opencode run -m <provider/model>`), run it inside `.worktrees/email-<slug>` (via `ssh <host>` when `--ssh-host` is set) with a concise, self-contained prompt containing:
      - Service & alert type (e.g. GitGuardian detector name, Sentry exception/stack trace, CI workflow failure).
      - Target file path(s) and line number(s) (never raw secret values).
      - Instruction to apply the minimal surgical fix, add a targeted regression test if appropriate, and respect `AGENTS.md`.
@@ -167,7 +169,7 @@ Execute for each unaddressed `(repo, issue)` group (up to `--concurrency` worker
      ```bash
      gh pr view "$PR" --json state --jq .state
      ```
-   - Navigate back to the primary repo root, sync default branch, and remove the worktree and local branch:
+   - Navigate back to the primary repo root (and remote `<remote-root>/<repo>` when `--ssh-host` is set), sync default branch, and remove the worktree and local branch:
      ```bash
      cd "$PRIMARY_ROOT"
      git pull --ff-only origin "$DEFAULT_BRANCH"
