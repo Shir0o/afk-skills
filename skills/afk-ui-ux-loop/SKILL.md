@@ -1,7 +1,7 @@
 ---
 name: afk-ui-ux-loop
 description: "Autonomous UI/UX & visual E2E audit loop for single repos or multi-repo rotations: supports Flutter and Web projects, captures multi-viewport & interactive click-through screenshots, performs multimodal visual critique, ships one surgical UI/UX improvement via PR, watches CI, squash-merges, and advances Release Please workflows when present."
-argument: "[optional: --repo <path|name>, --root <dir>, --owner <user|org|any>, --exclude <csv>, --limit <N> (default: 5), --all, --cutoff <HH:MM>, --concurrency <N> (default: 2), --state-file <path>, --code-cmd <cmd>, --emulator, --admin-merge]"
+argument: "[optional: --repo <path|name>, --root <dir>, --owner <user|org|any>, --exclude <csv>, --limit <N> (default: 5), --all, --cutoff <HH:MM>, --concurrency <N> (default: 2), --state-file <path>, --code-cmd <cmd>, --ssh-host <host>, --remote-root <dir> (default: ~/repos), --emulator, --admin-merge]"
 ---
 
 # AFK UI/UX & Visual E2E Audit Loop
@@ -27,8 +27,9 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
   - In multi-repo mode, persist `{"last_audited_at": {"<repo-name>": "<ISO-8601 UTC timestamp>"}}` in `--state-file` (default: `${XDG_CONFIG_HOME:-~/.config}/afk-ui-ux-loop/state.json`), selecting the `N` oldest repositories (default: `5`, or all with `--all`).
 - **Cutoff & Concurrency (`--cutoff`, `--concurrency`)**:
   - Optional local-time stop cutoff (`--cutoff HH:MM`); do not spawn new repository workers past it. Cap concurrent subagents at `--concurrency` (default: `2`) to conserve host CPU and memory.
-- **Optional Code Delegation (`--code-cmd`)**:
-  - Works standalone using the agent's own file-editing tools. When `--code-cmd` (or a calling prompt) supplies an external coding CLI (e.g. `opencode run -m <model>`), offload code reading, test harness authoring, and widget/CSS edits to it while the multimodal subagent handles screenshot capture, visual inspection, and git/PR/CI orchestration.
+- **Optional Code Delegation & Remote SSH Offload (`--code-cmd`, `--ssh-host`, `--remote-root`)**:
+  - Works standalone using the agent's own file-editing tools. When `--code-cmd` (or a calling prompt) supplies an external coding CLI (e.g. `opencode run -m <provider/model>`), offload code reading, test harness authoring, and widget/CSS edits to it while the multimodal subagent handles screenshot capture, visual inspection, and git/PR/CI orchestration.
+  - When `--ssh-host <host>` is also set, run `--code-cmd` edits (and optional Flutter golden generation) over `ssh <host>` inside `<remote-root>/<repo>` (default `~/repos`), `scp` generated PNGs back to a local temporary directory for `read_file` visual inspection, and delete both local temp PNGs and remote `test/goldens/` PNGs afterward.
 - **Design Guidance Skills**:
   - Consult installed UI/UX design skills if present (e.g. `better-interface`, `better-accessibility`, `better-ui`, `better-typography`, `better-colors`, `impeccable`, or any skill paths provided by the caller); otherwise evaluate against WCAG 2.2 AA and standard layout, hierarchy, and responsiveness criteria.
 - **Merge & Release (`--admin-merge`)**:
@@ -203,7 +204,7 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
    ```
 
 3. **Capture & Visually Inspect Screenshots**:
-   - Run targeted capture: `flutter test --update-goldens test/ui_ux_audit_test.dart`.
+   - Run targeted capture: `flutter test --update-goldens test/ui_ux_audit_test.dart` (when `--ssh-host <host>` is set, run inside `<remote-root>/<repo>` over `ssh <host>` and `scp` generated `test/goldens/*.png` to a local temp directory for inspection).
    - Optional Native Emulator/Simulator E2E Check (when `--emulator` is requested or platform views/WebViews/shaders require full device rendering):
      - Check available AVDs (`${ANDROID_HOME:-${ANDROID_SDK_ROOT:-~/Library/Android/sdk}}/emulator/emulator -list-avds`) or iOS Simulators (`xcrun simctl list devices available`).
      - If needed, create/boot a headless AVD (`-no-window -no-audio -no-boot-anim`), run `flutter drive` / `integration_test` + `adb exec-out screencap -p > artifacts/screenshots/emu_screen.png`, and **always kill & delete temporary AVDs/simulators in cleanup**.
@@ -226,10 +227,10 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
 
 ## Phase 2 — Surgical Fix & Local Verification
 
-1. Implement **ONE clear, high-impact UI/UX improvement** in the project's native design idiom (via `--code-cmd` if configured, or directly).
+1. Implement **ONE clear, high-impact UI/UX improvement** in the project's native design idiom (via `--code-cmd` — or `ssh <host>` inside `<remote-root>/<repo>` when `--ssh-host` is set — or directly).
 2. Re-run visual capture (`flutter test --update-goldens test/ui_ux_audit_test.dart` or `chrome-devtools-mcp` screenshots) and inspect updated PNGs via `read_file` across Light, Dark, Small + `1.6x` Font Scale, and interactive click-through states.
 3. **Clean up ephemeral artifacts**:
-   - Delete generated screenshots (`rm -rf test/goldens artifacts/screenshots`) and ensure `/test/goldens/` is in `.gitignore`.
+   - Delete generated screenshots (`rm -rf test/goldens artifacts/screenshots`, plus any local temp copies from `--ssh-host`) and ensure `/test/goldens/` is in `.gitignore`.
    - Shut down any emulator, simulator, or dev server started during the run.
 4. Run fast static gates (offload full project test suites to CI):
    - **Flutter**: `flutter test test/ui_ux_audit_test.dart && flutter analyze && dart format --output=none --set-exit-if-changed .`

@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Collect compact retrospective telemetry from Antigravity, OpenCode, and Claude Code."""
+
+import argparse
+import glob
+import json
+import os
+import sqlite3
+from collections import Counter
+from datetime import datetime
+
+
+HOME = os.path.expanduser("~")
+
+
+def collect_antigravity(limit: int, exclude_id: str = "") -> None:
+    print(f"## Antigravity (last {limit} user-initiated sessions)")
+    pattern = os.path.join(HOME, ".gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl")
+    files = []
+    for p in glob.glob(pattern):
+        if exclude_id and exclude_id in p:
+            continue
+        files.append((os.stat(p).st_mtime, p))
+    files.sort(reverse=True)
+
+    found = 0
+    for mt, p in files:
+        cid = p.split("/brain/")[1].split("/")[0]
+        ts = datetime.fromtimestamp(mt).strftime("%Y-%m-%d %H:%M")
+        user_msgs = []
+        tools = Counter()
+        errors = []
+        in_tok = out_tok = cache_tok = 0
+        sub_spawns = 0
+        with open(p, errors="ignore") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                t = d.get("type", "")
+                in_tok += d.get("input_tokens") or 0
+                out_tok += d.get("output_tokens") or 0
+                cache_tok += d.get("cache_read_tokens") or 0
+                if t == "USER_INPUT":
+                    c = str(d.get("content") or "").strip().replace("\n", " ")
+                    if c:
+                        user_msgs.append(c[:140])
+                for tc in d.get("tool_calls") or []:
+                    name = tc.get("name") or "?"
+                    tools[name] += 1
+                    if name == "invoke_subagent":
+                        sub_spawns += 1
+                if t == "ERROR_MESSAGE":
+                    errors.append(f"ERROR_MESSAGE: {str(d.get('content') or d.get('error') or '')[:140].replace(chr(10), ' ')}")
+                elif t == "GENERIC":
+                    c = str(d.get("content") or "")
+                    if "Encountered error in step execution" in c:
+                        idx = c.find("Encountered error")
+                        errors.append(f"STEP_ERR: {c[idx:idx+140].replace(chr(10), ' ')}")
+                    elif "Command exited with code" in c and "code 0" not in c:
+                        idx = c.find("Command exited with code")
+                        errors.append(f"CMD_FAIL: {c[idx:idx+140].replace(chr(10), ' ')}")
+        if not user_msgs:
+            continue
+        found += 1
+        print(f"- [{found}] {ts} | {cid[:12]} | tok={in_tok//1000}k in / {cache_tok//1000}k cache / {out_tok//1000}k out | sub={sub_spawns}")
+        print(f"  tools ({sum(tools.values())}): {dict(tools.most_common(6))}")
+        print(f"  first_prompt: {user_msgs[0]}")
+        if errors:
+            print(f"  errors ({len(errors)}): {errors[:3]}")
+        if found >= limit:
+            break
+    if found == 0:
+        print("- No user-initiated Antigravity sessions found.")
+    print()
+
+
+def collect_opencode(limit: int) -> None:
+    print(f"## OpenCode (last {limit} top-level sessions)")
+    db_path = os.path.join(HOME, ".local/share/opencode/opencode.db")
+    if not os.path.exists(db_path):
+        print("- OpenCode database not found.\n")
+        return
+
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    cur = conn.cursor()
+    rows = cur.execute(
+        """
+        SELECT id, title, directory, time_updated, tokens_input, tokens_output, tokens_cache_read, model
+        FROM session_v2
+        WHERE parent_id IS NULL OR parent_id = ''
+        ORDER BY time_updated DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+
+    for idx, (sid, title, directory, tu, tin, tout, tcache, model) in enumerate(rows, 1):
+        ts = datetime.fromtimestamp(tu / 1000).strftime("%Y-%m-%d %H:%M") if tu and tu > 1e11 else str(tu)
+        parts = cur.execute(
+            "SELECT data FROM session_part WHERE session_id = ? AND type = 'tool' ORDER BY time_created",
+            (sid,),
+        ).fetchall()
+        tools = Counter()
+        sleeps = 0
+        local_tests = 0
+        shell_cd = 0
+        errors = []
+        for (pdata,) in parts:
+            try:
+                d = json.loads(pdata)
+            except Exception:
+                continue
+            tname = d.get("tool") or d.get("name") or "?"
+            tools[tname] += 1
+            st = d.get("state") or {}
+            inp = st.get("input") or {}
+            out = str(st.get("output") or "")
+            if tname in ("shell", "execute", "bash"):
+                cmd = str(inp.get("command") or inp.get("cmd") or inp.get("script") or "").strip()
+                if cmd.startswith("cd "):
+                    shell_cd += 1
+                if "sleep " in cmd:
+                    sleeps += 1
+                if any(k in cmd for k in ["flutter test", "npm test", "pytest", "vitest", "jest"]):
+                    local_tests += 1
+            if st.get("status") == "error" or st.get("error"):
+                errors.append(f"{tname}: {str(st.get('error') or out)[:120].replace(chr(10), ' ')}")
+
+        print(f"- [{idx}] {ts} | {sid[:14]} | dir={directory} | tok={(tin or 0)//1000}k/{(tcache or 0)//1000}k/{(tout or 0)//1000}k")
+        print(f"  title: {title}")
+        print(f"  tools ({sum(tools.values())}): {dict(tools.most_common(6))} | sleeps={sleeps} | local_tests={local_tests} | shell_cd={shell_cd}")
+        if errors:
+            print(f"  errors ({len(errors)}): {errors[:3]}")
+    conn.close()
+    print()
+
+
+def collect_claude_code(limit: int) -> None:
+    print(f"## Claude Code (last {limit} sessions)")
+    projects_dir = os.path.join(HOME, ".claude/projects")
+    if not os.path.exists(projects_dir):
+        print("- Claude Code projects directory not found.\n")
+        return
+
+    cc_files = []
+    for root, _, files in os.walk(projects_dir):
+        if "subagents" in root.split(os.sep):
+            continue
+        for fn in files:
+            if not fn.endswith(".jsonl"):
+                continue
+            p = os.path.join(root, fn)
+            st = os.stat(p)
+            if st.st_size < 5000:
+                continue
+            last_ts = ""
+            try:
+                with open(p, "rb") as f:
+                    f.seek(max(0, st.st_size - 16384))
+                    tail = f.read().decode("utf-8", errors="ignore")
+                    for line in reversed(tail.splitlines()):
+                        try:
+                            d = json.loads(line)
+                            if d.get("timestamp"):
+                                last_ts = d["timestamp"]
+                                break
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            cc_files.append((last_ts or datetime.fromtimestamp(st.st_mtime).isoformat(), st.st_size, p))
+
+    cc_files.sort(reverse=True)
+    agg_tools = Counter()
+    anti = Counter()
+    all_errors = []
+
+    for idx, (ts, sz, p) in enumerate(cc_files[:limit], 1):
+        proj = os.path.basename(os.path.dirname(p))[-45:]
+        tools = Counter()
+        in_tok = out_tok = cache_r = 0
+        errs = 0
+        with open(p, errors="ignore") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                dtype = d.get("type")
+                msg = d.get("message") or {}
+                if dtype == "assistant":
+                    u = msg.get("usage") or {}
+                    in_tok += u.get("input_tokens") or 0
+                    out_tok += u.get("output_tokens") or 0
+                    cache_r += u.get("cache_read_input_tokens") or 0
+                    for blk in msg.get("content") or []:
+                        if isinstance(blk, dict) and blk.get("type") == "tool_use":
+                            name = blk.get("name", "?")
+                            tools[name] += 1
+                            agg_tools[name] += 1
+                            if name == "Bash":
+                                cmd = (blk.get("input") or {}).get("command", "")
+                                if "sleep " in cmd:
+                                    anti["sleep"] += 1
+                                if any(k in cmd for k in ["cat ", "head ", "tail ", "sed -n"]):
+                                    anti["bash_file_read"] += 1
+                                if any(k in cmd for k in ["grep ", "rg ", "find "]):
+                                    anti["bash_search"] += 1
+                                if any(k in cmd for k in ["flutter test", "npm test", "pytest", "jest", "vitest"]):
+                                    anti["local_tests"] += 1
+                                if "gh pr merge" in cmd and "--auto" in cmd:
+                                    anti["gh_auto_merge"] += 1
+                elif dtype == "user":
+                    c = msg.get("content")
+                    if isinstance(c, list):
+                        for blk in c:
+                            if isinstance(blk, dict) and blk.get("type") == "tool_result" and blk.get("is_error"):
+                                errs += 1
+                                rc = blk.get("content")
+                                rstr = rc if isinstance(rc, str) else json.dumps(rc)
+                                if "cc-plugin-privacy" in rstr:
+                                    anti["privacy_blocks"] += 1
+                                if "Auto merge is not allowed" in rstr:
+                                    anti["auto_merge_fails"] += 1
+                                if "Commit title rejected" in rstr:
+                                    anti["commitlint_rejects"] += 1
+                                all_errors.append(f"[{proj}] {rstr[:120].replace(chr(10), ' ')}")
+        print(f"- [{idx}] {ts[:16]} | {sz//1024}KB | {proj} | tok={in_tok//1000}k/{cache_r//1000}k/{out_tok//1000}k | errs={errs} | tools={dict(tools.most_common(5))}")
+
+    print(f"- aggregate_tools: {dict(agg_tools.most_common(8))}")
+    print(f"- anti_patterns: {dict(anti)}")
+    if all_errors:
+        print(f"- sample_errors ({len(all_errors)} total): {all_errors[:5]}")
+    print()
+
+
+def collect_steering_audit() -> None:
+    print("## Steering & Config Health")
+    paths = [
+        os.path.join(HOME, ".github-repo/templates/base-agents.md"),
+        os.path.join(HOME, ".gemini/GEMINI.md"),
+        os.path.join(HOME, ".claude/CLAUDE.md"),
+        os.path.join(HOME, ".config/opencode/AGENTS.md"),
+    ]
+    for p in paths:
+        if os.path.exists(p):
+            with open(p, errors="ignore") as f:
+                lines = len(f.readlines())
+            link = f" -> {os.readlink(p)}" if os.path.islink(p) else ""
+            print(f"- {p}: {lines} lines{link}")
+        else:
+            print(f"- {p}: MISSING")
+
+    oc_cfg = os.path.join(HOME, ".config/opencode/opencode.json")
+    if os.path.exists(oc_cfg):
+        with open(oc_cfg) as f:
+            cfg = json.load(f)
+        disabled = [k for k, v in (cfg.get("mcp") or {}).items() if isinstance(v, dict) and v.get("enabled") is False]
+        baks = glob.glob(os.path.join(HOME, ".config/opencode/opencode.json.bak*"))
+        print(f"- opencode.json: instructions={cfg.get('instructions', [])} | disabled_mcp={len(disabled)} | backups={len(baks)}")
+
+    sidecars = sorted(glob.glob(os.path.join(HOME, ".gemini/config/sidecars/*/sidecar.json")))
+    print(f"- sidecars ({len(sidecars)}): {[os.path.basename(os.path.dirname(s)) for s in sidecars]}")
+    print()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Collect coding session telemetry for afk-retro.")
+    parser.add_argument("--limit", type=int, default=10, help="Number of recent sessions per agent.")
+    parser.add_argument(
+        "--agents",
+        default="antigravity,opencode,claude-code",
+        help="Comma-separated agents to inspect.",
+    )
+    parser.add_argument("--exclude-id", default="", help="Conversation ID substring to exclude from Antigravity.")
+    args = parser.parse_args()
+
+    agents = {a.strip().lower() for a in args.agents.split(",") if a.strip()}
+    print(f"# Session Telemetry Report ({datetime.now().strftime('%Y-%m-%d %H:%M')})\n")
+    if "antigravity" in agents:
+        collect_antigravity(args.limit, args.exclude_id)
+    if "opencode" in agents:
+        collect_opencode(args.limit)
+    if "claude-code" in agents:
+        collect_claude_code(args.limit)
+    collect_steering_audit()
+
+
+if __name__ == "__main__":
+    main()
