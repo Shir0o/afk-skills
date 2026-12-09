@@ -22,16 +22,16 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
 - **Owner Filter (`--owner`)**:
   - Optional in multi-repo mode. When scanning a broad root such as `$HOME` without `--owner`, auto-detect the authenticated GitHub login via `gh api user --jq .login` so third-party clones are skipped. Pass `--owner any` to disable remote owner filtering.
 - **Exclusions (`--exclude`)**:
-  - Always skip dotfiles/hidden directories, OS/cache directories (`Library`, `Pictures`, `Music`, `Movies`, `node_modules`), archived GitHub repositories (`isArchived: true` — read-only and cannot accept branches or PRs, skipped automatically in both multi-repo discovery and single-repo mode), non-UI/tool repos, and any repo whose `AGENTS.md` or `PROJECT.md` opts out of screenshots or UI audits. Merge any caller-supplied `--exclude` entries.
+  - Always skip dotfiles/hidden directories, OS/cache directories (`Library`, `Pictures`, `Music`, `Movies`, `node_modules`), archived GitHub repositories (`isArchived: true` — read-only and cannot accept branches or PRs, skipped automatically in both multi-repo discovery and single-repo mode), non-UI/tool/notes repos (e.g. `notes`), and any repo whose `AGENTS.md` or `PROJECT.md` opts out of screenshots or UI audits. Merge any caller-supplied `--exclude` entries.
 - **Rotation & State (`--limit`, `--all`, `--state-file`)**:
   - In multi-repo mode, persist `{"last_audited_at": {"<repo-name>": "<ISO-8601 UTC timestamp>"}}` in `--state-file` (default: `${XDG_CONFIG_HOME:-~/.config}/afk-ui-ux-loop/state.json`), selecting the `N` oldest repositories (default: `5`, or all with `--all`).
 - **Cutoff & Concurrency (`--cutoff`, `--concurrency`)**:
   - Optional local-time stop cutoff (`--cutoff HH:MM`); do not spawn new repository workers past it. Cap concurrent subagents at `--concurrency` (default: `2`) to conserve host CPU and memory.
 - **Optional Code Delegation & Remote SSH Offload (`--code-cmd`, `--ssh-host`, `--remote-root`)**:
   - Works standalone using the agent's own file-editing tools. When `--code-cmd` (or a calling prompt) supplies an external coding CLI (e.g. `opencode run -m <provider/model>`), offload code reading, test harness authoring, and widget/CSS edits to it while the multimodal subagent handles screenshot capture, visual inspection, and git/PR/CI orchestration.
-  - When `--ssh-host <host>` is also set, run `--code-cmd` edits (and optional Flutter golden generation) over `ssh <host>` inside `<remote-root>/<repo>` (default `~/repos`), `scp` generated PNGs back to a local temporary directory for `read_file` visual inspection, and delete both local temp PNGs and remote `test/goldens/` PNGs afterward.
+  - When `--ssh-host <host>` is also set, first verify connectivity (`ssh -o ConnectTimeout=5 -o BatchMode=yes <host> true`; fall back locally or report blocked if unreachable), then run `--code-cmd` edits (and optional Flutter golden generation) over `ssh <host>` inside `<remote-root>/<repo>` (default `~/repos`), `scp` generated PNGs back to a local temporary directory for `read_file` visual inspection, and delete both local temp PNGs and remote `test/goldens/` PNGs afterward.
 - **Design Guidance Skills**:
-  - Consult installed UI/UX design skills if present (e.g. `better-interface`, `better-accessibility`, `better-ui`, `better-typography`, `better-colors`, `impeccable`, or any skill paths provided by the caller); otherwise evaluate against WCAG 2.2 AA and standard layout, hierarchy, and responsiveness criteria.
+  - Consult installed UI/UX design skills if present (e.g. `impeccable` or any skill paths provided by the caller); otherwise evaluate against WCAG 2.2 AA and standard layout, hierarchy, and responsiveness criteria.
 - **Merge & Release (`--admin-merge`)**:
   - Squash-merge with `gh pr merge <pr> --squash --delete-branch` (adding `--admin` when `--admin-merge` is set or when the caller / branch protection requires admin bypass and the user holds admin rights). Advance Release Please / release deployment workflows only when `.github/workflows/release-please.yml` exists or when explicitly requested by the caller.
 
@@ -209,7 +209,7 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
      - Check available AVDs (`${ANDROID_HOME:-${ANDROID_SDK_ROOT:-~/Library/Android/sdk}}/emulator/emulator -list-avds`) or iOS Simulators (`xcrun simctl list devices available`).
      - If needed, create/boot a headless AVD (`-no-window -no-audio -no-boot-anim`), run `flutter drive` / `integration_test` + `adb exec-out screencap -p > artifacts/screenshots/emu_screen.png`, and **always kill & delete temporary AVDs/simulators in cleanup**.
    - Inspect every generated PNG (`phone_light.png`, `phone_dark.png`, `small_large_font.png`, `step2_tab.png`) with `read_file`.
-   - Consult installed UI/UX skills if present (e.g. `better-interface`, `better-accessibility`, `better-ui`, `better-typography`, `better-colors`, `impeccable`, or caller-specified skill paths); otherwise critique directly against WCAG 2.2 AA and usability standards:
+   - Consult installed UI/UX skills if present (e.g. `impeccable` or caller-specified skill paths); otherwise critique directly against WCAG 2.2 AA and usability standards:
      - Clipped text or `RenderFlex` overflows at `320px` / `1.6x` text scale
      - `< 48x48dp` touch targets or missing semantic tooltips/labels
      - Low-contrast text in Light or Dark mode (`< 4.5:1`)
