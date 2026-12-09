@@ -7,20 +7,23 @@ import json
 import os
 import sqlite3
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 HOME = os.path.expanduser("~")
 
 
-def collect_antigravity(limit: int, exclude_id: str = "") -> None:
+def collect_antigravity(limit: int, exclude_id: str = "", cutoff_ts: float = 0.0) -> None:
     print(f"## Antigravity (last {limit} user-initiated sessions)")
     pattern = os.path.join(HOME, ".gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl")
     files = []
     for p in glob.glob(pattern):
         if exclude_id and exclude_id in p:
             continue
-        files.append((os.stat(p).st_mtime, p))
+        mt = os.stat(p).st_mtime
+        if cutoff_ts and mt < cutoff_ts:
+            continue
+        files.append((mt, p))
     files.sort(reverse=True)
 
     found = 0
@@ -76,25 +79,50 @@ def collect_antigravity(limit: int, exclude_id: str = "") -> None:
     print()
 
 
-def collect_opencode(limit: int) -> None:
+def collect_opencode(limit: int, cutoff_ts: float = 0.0) -> None:
     print(f"## OpenCode (last {limit} top-level sessions)")
     db_path = os.path.join(HOME, ".local/share/opencode/opencode.db")
     if not os.path.exists(db_path):
         print("- OpenCode database not found.\n")
         return
 
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = None
+    for uri in (f"file:{db_path}?mode=ro", f"file:{db_path}?mode=ro&immutable=1"):
+        try:
+            conn = sqlite3.connect(uri, uri=True)
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            break
+        except sqlite3.Error:
+            if conn is not None:
+                conn.close()
+                conn = None
+    if conn is None:
+        print("- OpenCode database could not be opened (locked or unreadable).\n")
+        return
+
     cur = conn.cursor()
-    rows = cur.execute(
-        """
-        SELECT id, title, directory, time_updated, tokens_input, tokens_output, tokens_cache_read, model
-        FROM session_v2
-        WHERE parent_id IS NULL OR parent_id = ''
-        ORDER BY time_updated DESC
-        LIMIT ?
-        """,
-        (limit,),
-    ).fetchall()
+    if cutoff_ts:
+        rows = cur.execute(
+            """
+            SELECT id, title, directory, time_updated, tokens_input, tokens_output, tokens_cache_read, model
+            FROM session_v2
+            WHERE (parent_id IS NULL OR parent_id = '') AND time_updated >= ?
+            ORDER BY time_updated DESC
+            LIMIT ?
+            """,
+            (int(cutoff_ts * 1000), limit),
+        ).fetchall()
+    else:
+        rows = cur.execute(
+            """
+            SELECT id, title, directory, time_updated, tokens_input, tokens_output, tokens_cache_read, model
+            FROM session_v2
+            WHERE parent_id IS NULL OR parent_id = ''
+            ORDER BY time_updated DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
 
     for idx, (sid, title, directory, tu, tin, tout, tcache, model) in enumerate(rows, 1):
         ts = datetime.fromtimestamp(tu / 1000).strftime("%Y-%m-%d %H:%M") if tu and tu > 1e11 else str(tu)
@@ -137,7 +165,7 @@ def collect_opencode(limit: int) -> None:
     print()
 
 
-def collect_claude_code(limit: int) -> None:
+def collect_claude_code(limit: int, cutoff_ts: float = 0.0) -> None:
     print(f"## Claude Code (last {limit} sessions)")
     projects_dir = os.path.join(HOME, ".claude/projects")
     if not os.path.exists(projects_dir):
@@ -153,6 +181,8 @@ def collect_claude_code(limit: int) -> None:
                 continue
             p = os.path.join(root, fn)
             st = os.stat(p)
+            if cutoff_ts and st.st_mtime < cutoff_ts:
+                continue
             if st.st_size < 5000:
                 continue
             last_ts = ""
@@ -275,16 +305,18 @@ def main() -> None:
         help="Comma-separated agents to inspect.",
     )
     parser.add_argument("--exclude-id", default="", help="Conversation ID substring to exclude from Antigravity.")
+    parser.add_argument("--days", type=int, default=0, help="Only include sessions from the last N days (0 = no cutoff).")
     args = parser.parse_args()
 
+    cutoff_ts = (datetime.now() - timedelta(days=args.days)).timestamp() if args.days > 0 else 0.0
     agents = {a.strip().lower() for a in args.agents.split(",") if a.strip()}
     print(f"# Session Telemetry Report ({datetime.now().strftime('%Y-%m-%d %H:%M')})\n")
     if "antigravity" in agents:
-        collect_antigravity(args.limit, args.exclude_id)
+        collect_antigravity(args.limit, args.exclude_id, cutoff_ts)
     if "opencode" in agents:
-        collect_opencode(args.limit)
+        collect_opencode(args.limit, cutoff_ts)
     if "claude-code" in agents:
-        collect_claude_code(args.limit)
+        collect_claude_code(args.limit, cutoff_ts)
     collect_steering_audit()
 
 
