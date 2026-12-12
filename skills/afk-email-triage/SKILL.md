@@ -96,7 +96,8 @@ Autonomous inbox triage and end-to-end remediation loop for technical alert emai
 2. **Map each grouped alert to a local repo**:
    - Match by repository name, GitHub `owner/repo` slug, Sentry/cloud project name, or mentioned file paths.
    - If no local repository matches, classify the group as `unmapped`, leave its emails in `INBOX`, and continue.
-3. **Check whether already addressed**:
+3. **Check whether archived or already addressed**:
+   - Verify the target repository is not archived on GitHub (`gh repo view --json isArchived --jq .isArchived 2>/dev/null` from inside the repo): if `true`, classify the group as `blocked` (archived repository — read-only), leave its emails in `INBOX`, and skip Phase 2.
    - In the primary repo checkout, determine the default branch (`origin/HEAD`, fallback `main`), and run `git pull --ff-only origin "$DEFAULT_BRANCH"` (skip if working tree is dirty; note as `blocked` if dirty).
    - Inspect the referenced file/lines, recent commits (`git log -n 20 --oneline`), and PRs (`gh pr list --state all --limit 20`).
    - **Already fixed on default branch**: mark `already-resolved`, archive the grouped `MESSAGE_ID`s via `gmail mutate archive`, and skip coding.
