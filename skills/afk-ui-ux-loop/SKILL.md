@@ -19,6 +19,7 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
 - **Target Scope (`--repo`, `--root`)**:
   - Defaults to **single-repo mode** against the current git repository when invoked inside a project without `--root`.
   - Pass `--repo <path|name>` to audit a specific repository, or `--root <dir>` (e.g. `~/projects`, `~/code`, or `~`) for multi-repo discovery (depth 1 under `<dir>`).
+  - When `--ssh-host <host>` is set without local clones under `--root`, multi-repo discovery can scan `--remote-root <dir>` (default `~/repos`) on `<host>` over SSH instead.
 - **Owner Filter (`--owner`)**:
   - Optional in multi-repo mode. When scanning a broad root such as `$HOME` without `--owner`, auto-detect the authenticated GitHub login via `gh api user --jq .login` so third-party clones are skipped. Pass `--owner any` to disable remote owner filtering.
 - **Exclusions (`--exclude`)**:
@@ -29,7 +30,7 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
   - Optional local-time stop cutoff (`--cutoff HH:MM`); do not spawn new repository workers past it. Cap concurrent subagents at `--concurrency` (default: `2`) to conserve host CPU and memory.
 - **Optional Code Delegation & Remote SSH Offload (`--code-cmd`, `--ssh-host`, `--remote-root`)**:
   - Works standalone using the agent's own file-editing tools. When `--code-cmd` (or a calling prompt) supplies an external coding CLI (e.g. `opencode run -m <provider/model>`), offload code reading, test harness authoring, and widget/CSS edits to it while the multimodal subagent handles screenshot capture, visual inspection, and git/PR/CI orchestration.
-  - When `--ssh-host <host>` is also set, first verify connectivity (`ssh -o ConnectTimeout=5 -o BatchMode=yes <host> true`; fall back locally or report blocked if unreachable), then run `--code-cmd` edits (and optional Flutter golden generation) over `ssh <host>` inside `<remote-root>/<repo>` (default `~/repos`), `scp` generated PNGs back to a local temporary directory for `read_file` visual inspection, and delete both local temp PNGs and remote `test/goldens/` PNGs afterward.
+  - When `--ssh-host <host>` is also set, first verify connectivity (`ssh -o ConnectTimeout=5 -o BatchMode=yes <host> true`; exit cleanly with a blocked report if unreachable, e.g., host offline or macOS Local Network permission disabled), then run `--code-cmd` edits (and optional Flutter golden generation) over `ssh <host>` inside `<remote-root>/<repo>` (default `~/repos`), `scp` generated PNGs back to a local temporary directory for `read_file` visual inspection, and delete both local temp PNGs and remote `test/goldens/` PNGs afterward.
 - **Design Guidance Skills**:
   - Consult installed UI/UX design skills if present (e.g. `impeccable` or any skill paths provided by the caller); otherwise evaluate against WCAG 2.2 AA and standard layout, hierarchy, and responsiveness criteria.
 - **Merge & Release (`--admin-merge`)**:
@@ -110,6 +111,54 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
        if [ -f "$dir/pubspec.yaml" ] || [ -f "$dir/package.json" ]; then
          echo "$repo_name|$dir|$remote"
        fi
+     done
+     ```
+   - **Remote multi-repo mode (`--ssh-host <host>`)**: when repositories live on `<host>` under `--remote-root <dir>` (default `~/repos`), verify GitHub API and SSH reachability first, fetch active repos locally, and scan `<remote-root>/*/` over SSH:
+     ```bash
+     SSH_HOST="${SSH_HOST:?}"
+     REMOTE_ROOT="${REMOTE_ROOT:-~/repos}"
+     OWNER="${OWNER:-$(gh api user --jq .login 2>/dev/null || true)}"
+     if [ -z "$OWNER" ]; then
+       echo "Offline or unauthenticated with GitHub; skipping run."
+       exit 0
+     fi
+     if ! ssh -o ConnectTimeout=5 -o BatchMode=yes "$SSH_HOST" true; then
+       echo "SSH host $SSH_HOST unreachable; skipping run."
+       exit 0
+     fi
+     ACTIVE_REPOS=""
+     if [ "$OWNER" != "any" ]; then
+       ACTIVE_REPOS=$(gh repo list "$OWNER" --no-archived --limit 200 --json nameWithOwner --jq '.[].nameWithOwner' 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+     fi
+     ssh "$SSH_HOST" "for dir in $REMOTE_ROOT/*/; do
+       [ -d \"\$dir/.git\" ] || continue
+       dir=\"\${dir%/}\"
+       repo_name=\"\${dir##*/}\"
+       case \"\$repo_name\" in .*|node_modules) continue ;; esac
+       remote=\$(git -C \"\$dir\" remote get-url origin 2>/dev/null || true)
+       type=\"\"
+       [ -f \"\$dir/pubspec.yaml\" ] && type=\"flutter\"
+       [ -f \"\$dir/package.json\" ] && type=\"\${type:+\$type+}web\"
+       [ -n \"\$type\" ] && printf '%s|%s|%s|%s\n' \"\$repo_name\" \"\$type\" \"\$dir\" \"\$remote\"
+     done" | while IFS='|' read -r repo_name type dir remote; do
+       # Also skip caller-supplied --exclude names and non-UI / opt-out repos
+       if [ "$OWNER" != "any" ]; then
+         case "$remote" in
+           *"$OWNER/"*|*"$OWNER:"*) ;;
+           *) continue ;;
+         esac
+         case "$remote" in
+           *github.com[:/]*)
+             nwo=$(printf '%s\n' "$remote" | sed -E 's#^.*github\.com[:/]##; s#\.git$##' | tr '[:upper:]' '[:lower:]')
+             if [ -n "$ACTIVE_REPOS" ]; then
+               printf '%s\n' "$ACTIVE_REPOS" | grep -Fqx "$nwo" || continue
+             elif [ "$(gh repo view "$nwo" --json isArchived --jq .isArchived 2>/dev/null || true)" = "true" ]; then
+               continue
+             fi
+             ;;
+         esac
+       fi
+       echo "$repo_name|$type|$dir|$remote"
      done
      ```
    - Classify each discovered repo as **Flutter (`pubspec.yaml`)** or **Web / Node / Static (`package.json`)**.
@@ -218,6 +267,7 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
 ### B. Web / Node / Static Sites (`package.json`)
 
 1. Start the local dev/preview server in the background on an unused port (e.g. `npm run dev -- --port 5180`).
+   - When `--ssh-host <host>` is used and no local clone exists, start the preview server on `<host>` inside `<remote-root>/<repo>` and forward the port locally via `ssh -fN -L <port>:127.0.0.1:<port> <host>` so `chrome-devtools-mcp` can inspect `http://127.0.0.1:<port>`, then terminate both the remote preview server and the SSH tunnel during teardown.
 2. Navigate and interact using `chrome-devtools-mcp` (`new_page`, `navigate_page`, `resize_page`, `take_screenshot`, `take_snapshot`, `click`, `close_page`) — or project-local Playwright if already installed in `node_modules` — at mobile (`375x667`) and desktop (`1280x800`). Avoid running uninstalled global `npx playwright`, which blocks on interactive install prompts.
 3. Click through primary navigation links, theme toggles, and interactive controls, capturing screenshots at each step.
 4. Inspect the screenshots with `read_file` and check the accessibility tree snapshot (`take_snapshot`).
@@ -261,6 +311,6 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
      - Squash-merge it using the same merge flags (`--squash --delete-branch`, plus `--admin` if configured).
      - Verify that any tag-triggered release workflow (e.g. `release.yml` / `release-android.yml` for mobile/store tracks) triggers cleanly on the new `v*` tag.
 
-4. **Sync Local Checkout & Update State**:
-   - `git checkout "$DEFAULT_BRANCH" && git pull --ff-only origin "$DEFAULT_BRANCH"`
+4. **Sync Checkout & Update State**:
+   - Sync `$DEFAULT_BRANCH` (`git checkout "$DEFAULT_BRANCH" && git pull --ff-only origin "$DEFAULT_BRANCH"`), running inside `<remote-root>/<repo>` on `<host>` when `--ssh-host` is set (and syncing a local checkout only if one exists).
    - When running in multi-repo mode or when `--state-file` is provided, update `last_audited_at["<repo_name>"]` with the current ISO-8601 UTC timestamp in the state file.

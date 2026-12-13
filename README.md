@@ -155,6 +155,9 @@ run afk-ui-ux-loop --root ~/projects --limit 5
 
 # Audit a single repo and delegate code edits to an external CLI
 run afk-ui-ux-loop --repo my-app --code-cmd "opencode run -m <model>"
+
+# Discover and audit repos on a remote SSH host
+run afk-ui-ux-loop --ssh-host <ssh-host> --remote-root ~/repos --limit 5 --code-cmd "opencode run -m <model>"
 ```
 
 ---
