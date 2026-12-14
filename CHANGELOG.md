@@ -10,6 +10,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - `afk-ship`: support Antigravity and external harness worktrees (`~/.gemini/antigravity/worktrees/`) in discovery and automatically sweep auxiliary/merged task worktrees during Phase 3 teardown
 
 ### Added
+- `afk-security-scan` skill: autonomous security alert, privacy-through-security leak, and CA state / US federal law compliance scanner and remediator across active GitHub repositories (with `--ssh-host`, `--code-cmd`, `--admin-merge`, and `--dry-run` support)
 - `afk-ship` skill and command: autonomous workflow for shipping completed work from an isolated worktree or branch (gate checks, commits, PR via `skill://pr`, CI monitoring with up to 3 auto-fix cycles, squash-merge, main sync, and safe worktree teardown)
 - Integration with Matt Pocock's `/pr` skill (`skill://pr`) for writing PR bodies with summary diagrams/diffs, before/after evidence, and merge danger analysis
 - Interruption recovery & resumption: Phase 0 scans in-flight worktrees, branches, PRs, and session history
