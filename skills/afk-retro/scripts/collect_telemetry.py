@@ -3,6 +3,7 @@
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import sqlite3
@@ -13,7 +14,42 @@ from datetime import datetime, timedelta
 HOME = os.path.expanduser("~")
 
 
-def collect_antigravity(limit: int, exclude_id: str = "", cutoff_ts: float = 0.0) -> None:
+def fingerprint(value: str) -> str:
+    """Return a short, stable, non-reversible fingerprint for private text."""
+    return hashlib.sha256(str(value).encode("utf-8", "replace")).hexdigest()[:8]
+
+
+def sanitize_text(value: str, max_len: int = 140) -> str:
+    """Collapse whitespace, strip home-directory prefixes, and truncate."""
+    text = " ".join(str(value).split())
+    for prefix in sorted({HOME, os.path.expanduser("~")}, key=len, reverse=True):
+        if prefix:
+            text = text.replace(prefix, "~")
+    return text[:max_len]
+
+
+def sanitize_path(path: str) -> str:
+    """Replace the home-directory prefix with ~ without leaking absolute paths."""
+    if not path:
+        return ""
+    expanded = os.path.expanduser(str(path))
+    if expanded == HOME:
+        return "~"
+    if expanded.startswith(HOME + os.sep):
+        return "~" + expanded[len(HOME):]
+    return str(path)
+
+
+def format_excerpts(items: list, include_raw: bool) -> list:
+    """Default to fingerprints; only emit sanitized excerpts when opted in."""
+    if include_raw:
+        return [sanitize_text(item) for item in items]
+    return [f"sha256:{fingerprint(item)}" for item in items]
+
+
+def collect_antigravity(
+    limit: int, exclude_id: str = "", cutoff_ts: float = 0.0, include_raw: bool = False
+) -> None:
     print(f"## Antigravity (last {limit} user-initiated sessions)")
     pattern = os.path.join(HOME, ".gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl")
     files = []
@@ -69,9 +105,12 @@ def collect_antigravity(limit: int, exclude_id: str = "", cutoff_ts: float = 0.0
         found += 1
         print(f"- [{found}] {ts} | {cid[:12]} | tok={in_tok//1000}k in / {cache_tok//1000}k cache / {out_tok//1000}k out | sub={sub_spawns}")
         print(f"  tools ({sum(tools.values())}): {dict(tools.most_common(6))}")
-        print(f"  first_prompt: {user_msgs[0]}")
+        if include_raw:
+            print(f"  first_prompt: {sanitize_text(user_msgs[0])}")
+        else:
+            print(f"  prompt_fp: sha256:{fingerprint(user_msgs[0])}")
         if errors:
-            print(f"  errors ({len(errors)}): {errors[:3]}")
+            print(f"  errors ({len(errors)}): {format_excerpts(errors[:3], include_raw)}")
         if found >= limit:
             break
     if found == 0:
@@ -79,7 +118,7 @@ def collect_antigravity(limit: int, exclude_id: str = "", cutoff_ts: float = 0.0
     print()
 
 
-def collect_opencode(limit: int, cutoff_ts: float = 0.0) -> None:
+def collect_opencode(limit: int, cutoff_ts: float = 0.0, include_raw: bool = False) -> None:
     print(f"## OpenCode (last {limit} top-level sessions)")
     db_path = os.path.join(HOME, ".local/share/opencode/opencode.db")
     if not os.path.exists(db_path):
@@ -156,16 +195,20 @@ def collect_opencode(limit: int, cutoff_ts: float = 0.0) -> None:
             if st.get("status") == "error" or st.get("error"):
                 errors.append(f"{tname}: {str(st.get('error') or out)[:120].replace(chr(10), ' ')}")
 
-        print(f"- [{idx}] {ts} | {sid[:14]} | dir={directory} | tok={(tin or 0)//1000}k/{(tcache or 0)//1000}k/{(tout or 0)//1000}k")
-        print(f"  title: {title}")
+        rendered_dir = sanitize_path(directory) if include_raw else f"fp:sha256:{fingerprint(directory)}"
+        print(f"- [{idx}] {ts} | {sid[:14]} | dir={rendered_dir} | tok={(tin or 0)//1000}k/{(tcache or 0)//1000}k/{(tout or 0)//1000}k")
+        if include_raw:
+            print(f"  title: {sanitize_text(title)}")
+        else:
+            print(f"  title_fp: sha256:{fingerprint(title)}")
         print(f"  tools ({sum(tools.values())}): {dict(tools.most_common(6))} | sleeps={sleeps} | local_tests={local_tests} | shell_cd={shell_cd}")
         if errors:
-            print(f"  errors ({len(errors)}): {errors[:3]}")
+            print(f"  errors ({len(errors)}): {format_excerpts(errors[:3], include_raw)}")
     conn.close()
     print()
 
 
-def collect_claude_code(limit: int, cutoff_ts: float = 0.0) -> None:
+def collect_claude_code(limit: int, cutoff_ts: float = 0.0, include_raw: bool = False) -> None:
     print(f"## Claude Code (last {limit} sessions)")
     projects_dir = os.path.join(HOME, ".claude/projects")
     if not os.path.exists(projects_dir):
@@ -257,12 +300,13 @@ def collect_claude_code(limit: int, cutoff_ts: float = 0.0) -> None:
                                 if "Commit title rejected" in rstr:
                                     anti["commitlint_rejects"] += 1
                                 all_errors.append(f"[{proj}] {rstr[:120].replace(chr(10), ' ')}")
-        print(f"- [{idx}] {ts[:16]} | {sz//1024}KB | {proj} | tok={in_tok//1000}k/{cache_r//1000}k/{out_tok//1000}k | errs={errs} | tools={dict(tools.most_common(5))}")
+        rendered_proj = sanitize_text(proj) if include_raw else f"fp:sha256:{fingerprint(proj)}"
+        print(f"- [{idx}] {ts[:16]} | {sz//1024}KB | {rendered_proj} | tok={in_tok//1000}k/{cache_r//1000}k/{out_tok//1000}k | errs={errs} | tools={dict(tools.most_common(5))}")
 
     print(f"- aggregate_tools: {dict(agg_tools.most_common(8))}")
     print(f"- anti_patterns: {dict(anti)}")
     if all_errors:
-        print(f"- sample_errors ({len(all_errors)} total): {all_errors[:5]}")
+        print(f"- sample_errors ({len(all_errors)} total): {format_excerpts(all_errors[:5], include_raw)}")
     print()
 
 
@@ -278,10 +322,10 @@ def collect_steering_audit() -> None:
         if os.path.exists(p):
             with open(p, errors="ignore") as f:
                 lines = len(f.readlines())
-            link = f" -> {os.readlink(p)}" if os.path.islink(p) else ""
-            print(f"- {p}: {lines} lines{link}")
+            link = f" -> {sanitize_path(os.readlink(p))}" if os.path.islink(p) else ""
+            print(f"- {sanitize_path(p)}: {lines} lines{link}")
         else:
-            print(f"- {p}: MISSING")
+            print(f"- {sanitize_path(p)}: MISSING")
 
     oc_cfg = os.path.join(HOME, ".config/opencode/opencode.json")
     if os.path.exists(oc_cfg):
@@ -306,17 +350,22 @@ def main() -> None:
     )
     parser.add_argument("--exclude-id", default="", help="Conversation ID substring to exclude from Antigravity.")
     parser.add_argument("--days", type=int, default=0, help="Only include sessions from the last N days (0 = no cutoff).")
+    parser.add_argument(
+        "--include-raw",
+        action="store_true",
+        help="Opt in to sanitized prompt/title/error excerpts (home paths still stripped).",
+    )
     args = parser.parse_args()
 
     cutoff_ts = (datetime.now() - timedelta(days=args.days)).timestamp() if args.days > 0 else 0.0
     agents = {a.strip().lower() for a in args.agents.split(",") if a.strip()}
     print(f"# Session Telemetry Report ({datetime.now().strftime('%Y-%m-%d %H:%M')})\n")
     if "antigravity" in agents:
-        collect_antigravity(args.limit, args.exclude_id, cutoff_ts)
+        collect_antigravity(args.limit, args.exclude_id, cutoff_ts, args.include_raw)
     if "opencode" in agents:
-        collect_opencode(args.limit, cutoff_ts)
+        collect_opencode(args.limit, cutoff_ts, args.include_raw)
     if "claude-code" in agents:
-        collect_claude_code(args.limit, cutoff_ts)
+        collect_claude_code(args.limit, cutoff_ts, args.include_raw)
     collect_steering_audit()
 
 

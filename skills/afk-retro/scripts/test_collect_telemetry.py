@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Targeted tests for afk-retro telemetry redaction."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "collect_telemetry.py")
+spec = importlib.util.spec_from_file_location("collect_telemetry", SCRIPT)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+
+class HelperTests(unittest.TestCase):
+    def test_fingerprint_is_short_stable_hash(self):
+        a = mod.fingerprint("secret prompt")
+        self.assertEqual(a, mod.fingerprint("secret prompt"))
+        self.assertNotEqual(a, mod.fingerprint("other prompt"))
+        self.assertNotIn("secret", a)
+        self.assertEqual(len(a), 8)
+
+    def test_sanitize_text_collapses_home(self):
+        home = os.path.expanduser("~")
+        out = mod.sanitize_text(f"failed at {home}/repos/app\nline2")
+        self.assertNotIn(home, out)
+        self.assertIn("~/repos/app", out)
+        self.assertNotIn("\n", out)
+
+    def test_sanitize_path_collapses_home(self):
+        home = os.path.expanduser("~")
+        self.assertEqual(mod.sanitize_path(f"{home}/repos/app"), "~/repos/app")
+        self.assertEqual(mod.sanitize_path(home), "~")
+        self.assertEqual(mod.sanitize_path("/tmp/x"), "/tmp/x")
+
+
+class CollectorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = self.tmp.name
+        self._old_home = mod.HOME
+        mod.HOME = self.home
+
+    def tearDown(self):
+        mod.HOME = self._old_home
+        self.tmp.cleanup()
+
+    def _capture(self, fn):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fn()
+        return buf.getvalue()
+
+    def test_antigravity_redacts_by_default(self):
+        logs = os.path.join(self.home, ".gemini/antigravity/brain/abc123/.system_generated/logs")
+        os.makedirs(logs)
+        with open(os.path.join(logs, "transcript.jsonl"), "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "SECRET_PROMPT"}) + "\n")
+            f.write(json.dumps({"type": "ERROR_MESSAGE", "content": "SECRET_ERROR"}) + "\n")
+
+        out = self._capture(lambda: mod.collect_antigravity(limit=1))
+        self.assertNotIn("SECRET_PROMPT", out)
+        self.assertNotIn("SECRET_ERROR", out)
+        self.assertIn("prompt_fp: sha256:", out)
+        self.assertIn("errors (1): [", out)
+        self.assertIn("'sha256:", out)
+
+    def test_antigravity_include_raw_still_scrubs_home(self):
+        logs = os.path.join(self.home, ".gemini/antigravity/brain/abc123/.system_generated/logs")
+        os.makedirs(logs)
+        with open(os.path.join(logs, "transcript.jsonl"), "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": f"read {self.home}/secret.txt"}) + "\n")
+
+        out = self._capture(lambda: mod.collect_antigravity(limit=1, include_raw=True))
+        self.assertIn("first_prompt:", out)
+        self.assertNotIn(self.home, out)
+        self.assertIn("~/secret.txt", out)
+
+    def test_opencode_redacts_title_directory_and_errors_by_default(self):
+        db_dir = os.path.join(self.home, ".local/share/opencode")
+        os.makedirs(db_dir)
+        conn = sqlite3.connect(os.path.join(db_dir, "opencode.db"))
+        conn.execute(
+            "CREATE TABLE session_v2 (id TEXT, title TEXT, directory TEXT, time_updated INTEGER,"
+            " tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, model TEXT,"
+            " parent_id TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE session_part (session_id TEXT, type TEXT, time_created INTEGER, data TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("sess1234567890", "SECRET_TITLE", f"{self.home}/SECRET_PROJECT", 1700000000000, 1, 2, 3, "m", None),
+        )
+        part = {"tool": "bash", "state": {"status": "error", "error": "SECRET_ERROR " + self.home}}
+        conn.execute(
+            "INSERT INTO session_part VALUES (?, ?, ?, ?)",
+            ("sess1234567890", "tool", 1, json.dumps(part)),
+        )
+        conn.commit()
+        conn.close()
+
+        out = self._capture(lambda: mod.collect_opencode(limit=1))
+        self.assertIn("sess1234567890"[:14], out)
+        self.assertNotIn("SECRET_TITLE", out)
+        self.assertNotIn("SECRET_PROJECT", out)
+        self.assertNotIn("SECRET_ERROR", out)
+        self.assertNotIn(self.home, out)
+        self.assertIn("title_fp: sha256:", out)
+        self.assertIn("dir=fp:sha256:", out)
+        self.assertIn("errors (1): [", out)
+        self.assertIn("'sha256:", out)
+
+    def test_claude_code_redacts_errors_and_project_by_default(self):
+        proj_dir = os.path.join(self.home, ".claude/projects/-home-user-SECRET_PROJECT")
+        os.makedirs(proj_dir)
+        path = os.path.join(proj_dir, "sess.jsonl")
+        lines = [
+            json.dumps(
+                {
+                    "type": "user",
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "is_error": True,
+                                "content": "SECRET_CLAUDE_ERROR " + self.home,
+                            }
+                        ]
+                    },
+                }
+            )
+        ]
+        lines.append(json.dumps({"type": "assistant", "message": {"content": "x" * 6000}}))
+        with open(path, "w") as f:
+            f.write("\n".join(lines) + "\n")
+
+        out = self._capture(lambda: mod.collect_claude_code(limit=1))
+        self.assertNotIn("SECRET_CLAUDE_ERROR", out)
+        self.assertNotIn("SECRET_PROJECT", out)
+        self.assertNotIn(self.home, out)
+        self.assertIn("sample_errors (1 total): [", out)
+        self.assertIn("'sha256:", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
