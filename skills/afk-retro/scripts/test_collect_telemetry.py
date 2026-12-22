@@ -22,7 +22,7 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(a, mod.fingerprint("secret prompt"))
         self.assertNotEqual(a, mod.fingerprint("other prompt"))
         self.assertNotIn("secret", a)
-        self.assertEqual(len(a), 8)
+        self.assertEqual(len(a), 16)
 
     def test_sanitize_text_collapses_home(self):
         home = os.path.expanduser("~")
@@ -145,6 +145,27 @@ class CollectorTests(unittest.TestCase):
         self.assertNotIn(self.home, out)
         self.assertIn("sample_errors (1 total): [", out)
         self.assertIn("'sha256:", out)
+
+    def test_steering_audit_redacts_instructions_by_default(self):
+        cfg_dir = os.path.join(self.home, ".config/opencode")
+        os.makedirs(cfg_dir)
+        with open(os.path.join(cfg_dir, "opencode.json"), "w") as f:
+            json.dump({"instructions": [f"{self.home}/SECRET_INSTRUCTIONS.md"]}, f)
+
+        out = self._capture(lambda: mod.collect_steering_audit())
+        self.assertNotIn("SECRET_INSTRUCTIONS", out)
+        self.assertNotIn(self.home, out)
+        self.assertIn("instructions=['sha256:", out)
+
+    def test_steering_audit_include_raw_scrubs_home(self):
+        cfg_dir = os.path.join(self.home, ".config/opencode")
+        os.makedirs(cfg_dir)
+        with open(os.path.join(cfg_dir, "opencode.json"), "w") as f:
+            json.dump({"instructions": [f"{self.home}/repos/instructions.md"]}, f)
+
+        out = self._capture(lambda: mod.collect_steering_audit(include_raw=True))
+        self.assertNotIn(self.home, out)
+        self.assertIn("~/repos/instructions.md", out)
 
 
 if __name__ == "__main__":

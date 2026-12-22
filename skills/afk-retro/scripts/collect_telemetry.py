@@ -15,8 +15,8 @@ HOME = os.path.expanduser("~")
 
 
 def fingerprint(value: str) -> str:
-    """Return a short, stable, non-reversible fingerprint for private text."""
-    return hashlib.sha256(str(value).encode("utf-8", "replace")).hexdigest()[:8]
+    """Return a 16-hex-char (64-bit) stable, non-reversible fingerprint for private text."""
+    return hashlib.sha256(str(value).encode("utf-8", "replace")).hexdigest()[:16]
 
 
 def sanitize_text(value: str, max_len: int = 140) -> str:
@@ -310,7 +310,7 @@ def collect_claude_code(limit: int, cutoff_ts: float = 0.0, include_raw: bool = 
     print()
 
 
-def collect_steering_audit() -> None:
+def collect_steering_audit(include_raw: bool = False) -> None:
     print("## Steering & Config Health")
     paths = [
         os.path.join(HOME, ".github-repo/templates/base-agents.md"),
@@ -333,7 +333,12 @@ def collect_steering_audit() -> None:
             cfg = json.load(f)
         disabled = [k for k, v in (cfg.get("mcp") or {}).items() if isinstance(v, dict) and v.get("enabled") is False]
         baks = glob.glob(os.path.join(HOME, ".config/opencode/opencode.json.bak*"))
-        print(f"- opencode.json: instructions={cfg.get('instructions', [])} | disabled_mcp={len(disabled)} | backups={len(baks)}")
+        raw_instructions = cfg.get("instructions", []) or []
+        if include_raw:
+            instructions = [sanitize_path(item) for item in raw_instructions]
+        else:
+            instructions = [f"sha256:{fingerprint(item)}" for item in raw_instructions]
+        print(f"- opencode.json: instructions={instructions} | disabled_mcp={len(disabled)} | backups={len(baks)}")
 
     sidecars = sorted(glob.glob(os.path.join(HOME, ".gemini/config/sidecars/*/sidecar.json")))
     print(f"- sidecars ({len(sidecars)}): {[os.path.basename(os.path.dirname(s)) for s in sidecars]}")
@@ -366,7 +371,7 @@ def main() -> None:
         collect_opencode(args.limit, cutoff_ts, args.include_raw)
     if "claude-code" in agents:
         collect_claude_code(args.limit, cutoff_ts, args.include_raw)
-    collect_steering_audit()
+    collect_steering_audit(args.include_raw)
 
 
 if __name__ == "__main__":
