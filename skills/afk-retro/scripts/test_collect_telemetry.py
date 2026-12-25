@@ -24,12 +24,50 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn("secret", a)
         self.assertEqual(len(a), 16)
 
+    def test_fingerprint_key_is_random_per_process(self):
+        self.assertEqual(len(mod._FINGERPRINT_KEY), 32)
+        spec2 = importlib.util.spec_from_file_location("collect_telemetry_other", SCRIPT)
+        mod2 = importlib.util.module_from_spec(spec2)
+        spec2.loader.exec_module(mod2)
+        self.assertNotEqual(mod._FINGERPRINT_KEY, mod2._FINGERPRINT_KEY)
+        self.assertNotEqual(mod.fingerprint("secret prompt"), mod2.fingerprint("secret prompt"))
+
     def test_sanitize_text_collapses_home(self):
         home = os.path.expanduser("~")
         out = mod.sanitize_text(f"failed at {home}/repos/app\nline2")
         self.assertNotIn(home, out)
         self.assertIn("~/repos/app", out)
         self.assertNotIn("\n", out)
+
+    def test_sanitize_text_strips_hyphen_encoded_home(self):
+        old_home = mod.HOME
+        mod.HOME = "/home/user"
+        try:
+            for encoded in ("-home-user-project", "home-user-project"):
+                out = mod.sanitize_text(encoded)
+                self.assertNotIn("home-user", out)
+                self.assertNotIn("user", out)
+                self.assertIn("~", out)
+        finally:
+            mod.HOME = old_home
+
+    def test_sanitize_text_redacts_emails_and_secrets(self):
+        cases = [
+            ("mail alice@example.com", "alice@example.com"),
+            ("auth Bearer abc.def.ghi", "abc.def.ghi"),
+            ("key sk-secret123", "sk-secret123"),
+            ("gh token ghp_secret123", "ghp_secret123"),
+            ("gh token gho_secret123", "gho_secret123"),
+            ("google AIzaSecret123", "AIzaSecret123"),
+            ("aws AKIA1234567890ABCDEF", "AKIA1234567890ABCDEF"),
+            ("password=hunter2", "hunter2"),
+            ("token: s3cr3t", "s3cr3t"),
+            ("api_key = abc123", "abc123"),
+        ]
+        for text, secret in cases:
+            out = mod.sanitize_text(text)
+            self.assertNotIn(secret, out, text)
+            self.assertIn("[REDACTED]", out, text)
 
     def test_sanitize_path_collapses_home(self):
         home = os.path.expanduser("~")
