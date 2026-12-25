@@ -4,27 +4,63 @@
 import argparse
 import glob
 import hashlib
+import hmac
 import json
 import os
+import re
 import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta
 
 
 HOME = os.path.expanduser("~")
+_FINGERPRINT_KEY = os.urandom(32)
+
+_SENSITIVE_PATTERNS = (
+    (
+        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(r"\b(?:sk-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9_-]+|gho_[A-Za-z0-9_-]+|AIza[0-9A-Za-z_-]+|AKIA[0-9A-Za-z_-]+)"),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(r"\b(?:password|token|api[_-]?key)\s*[:=]\s*\S+", re.IGNORECASE),
+        "[REDACTED]",
+    ),
+)
 
 
 def fingerprint(value: str) -> str:
-    """Return a 16-hex-char (64-bit) stable, non-reversible fingerprint for private text."""
-    return hashlib.sha256(str(value).encode("utf-8", "replace")).hexdigest()[:16]
+    """Return a 16-hex-char salted HMAC fingerprint, stable within a process."""
+    digest = hmac.new(
+        _FINGERPRINT_KEY, str(value).encode("utf-8", "replace"), hashlib.sha256
+    ).hexdigest()
+    return digest[:16]
 
 
 def sanitize_text(value: str, max_len: int = 140) -> str:
-    """Collapse whitespace, strip home-directory prefixes, and truncate."""
+    """Collapse whitespace, strip home-directory prefixes, redact secrets, and truncate."""
     text = " ".join(str(value).split())
-    for prefix in sorted({HOME, os.path.expanduser("~")}, key=len, reverse=True):
-        if prefix:
-            text = text.replace(prefix, "~")
+    prefixes = set()
+    for base in (HOME, os.path.expanduser("~")):
+        if not base:
+            continue
+        prefixes.add(base)
+        hyphenated = base.replace(os.sep, "-")
+        prefixes.add(hyphenated)
+        stripped = hyphenated.lstrip("-")
+        if stripped:
+            prefixes.add(stripped)
+    for prefix in sorted((p for p in prefixes if p), key=len, reverse=True):
+        text = text.replace(prefix, "~")
+    for pattern, replacement in _SENSITIVE_PATTERNS:
+        text = pattern.sub(replacement, text)
     return text[:max_len]
 
 
