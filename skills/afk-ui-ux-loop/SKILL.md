@@ -30,7 +30,7 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
   - Optional local-time stop cutoff (`--cutoff HH:MM`); do not spawn new repository workers past it. Cap concurrent subagents at `--concurrency` (default: `2`) to conserve host CPU and memory.
 - **Optional Code Delegation & Remote SSH Offload (`--code-cmd`, `--ssh-host`, `--remote-root`)**:
   - Works standalone using the agent's own file-editing tools. When `--code-cmd` (or a calling prompt) supplies an external coding CLI (e.g. `opencode run -m <provider/model>`), offload code reading, test harness authoring, and widget/CSS edits to it while the multimodal subagent handles screenshot capture, visual inspection, and git/PR/CI orchestration.
-  - When `--ssh-host <host>` is also set, first verify connectivity (`ssh -o ConnectTimeout=5 -o BatchMode=yes <host> true`; exit cleanly with a blocked report if unreachable, e.g., host offline or macOS Local Network permission disabled), then run `--code-cmd` edits (and optional Flutter golden generation) over `ssh <host>` inside `<remote-root>/<repo>` (default `~/repos`), `scp` generated PNGs back to a local temporary directory for `read_file` visual inspection, and delete both local temp PNGs and remote `test/goldens/` PNGs afterward.
+  - When `--ssh-host <host>` is also set, first verify connectivity (`ssh -o ConnectTimeout=5 -o BatchMode=yes <host> true`; exit cleanly with a blocked report if unreachable, e.g., host offline or macOS Local Network permission disabled), then run `--code-cmd` edits (and optional Flutter golden generation) over `ssh -n <host> '... </dev/null'` inside an isolated git worktree (`/tmp/afk-ui-ux/<repo>` branched from `origin/$DEFAULT_BRANCH`, never clobbering `<remote-root>/<repo>` if it has local changes or another branch checked out), `scp` generated PNGs back to a local temporary directory for `read_file` visual inspection, and delete both local temp PNGs and remote `test/goldens/` PNGs afterward. Passing `-n` and `</dev/null` prevents remote `--code-cmd` from hanging on stdin EOF.
 - **Design Guidance Skills**:
   - Consult installed UI/UX design skills if present (e.g. `impeccable` or any skill paths provided by the caller); otherwise evaluate against WCAG 2.2 AA and standard layout, hierarchy, and responsiveness criteria.
 - **Merge & Release (`--admin-merge`)**:
@@ -45,8 +45,9 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
      - **Flutter**: Light (`390x844`), Dark (`390x844`), Small Phone + Large Font (`320x568` @ `1.6x` text scale), plus interactive click-through frames (`step2_tab.png` / modal / action results).
      - **Web**: Mobile (`375x667`) and Desktop (`1280x800`), plus click-through navigation/theme/modal states.
 
-2. **Zero-Polling Reactive Wakeup.**
+2. **Zero-Polling Reactive Wakeup (With Mandatory Timeout Guardrails).**
    - Whenever the coordinator or a worker launches a background subagent or long-running command (`flutter test`, external `--code-cmd`, `gh pr checks --watch`, `gh run watch`), immediately end the turn and wait for the completion wakeup notification. Never poll task status in a loop.
+   - Always set `NotificationTimeoutSeconds` on `run_command` (`60`s for quick server/SSH tunnel startup commands; `600`s for `--code-cmd`, `flutter test`, `gh pr checks --watch`, `gh run watch`) so a hung process wakes the agent for recovery instead of sleeping indefinitely.
 
 3. **Bounded Concurrency & Optional Time Cutoff.**
    - Run at most `--concurrency` (default `2`) repository workers concurrently.
@@ -266,9 +267,13 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
 
 ### B. Web / Node / Static Sites (`package.json`)
 
-1. Start the local dev/preview server in the background on an unused port (e.g. `npm run dev -- --port 5180`).
-   - When `--ssh-host <host>` is used and no local clone exists, start the preview server on `<host>` inside `<remote-root>/<repo>` and forward the port locally via `ssh -fN -L <port>:127.0.0.1:<port> <host>` so `chrome-devtools-mcp` can inspect `http://127.0.0.1:<port>`, then terminate both the remote preview server and the SSH tunnel during teardown.
-2. Navigate and interact using `chrome-devtools-mcp` (`new_page`, `navigate_page`, `resize_page`, `take_screenshot`, `take_snapshot`, `click`, `close_page`) — or project-local Playwright if already installed in `node_modules` — at mobile (`375x667`) and desktop (`1280x800`). Avoid running uninstalled global `npx playwright`, which blocks on interactive install prompts.
+1. Start the local dev/preview server in the background on an unused port (check `ss -tlnp` first, e.g. `5191`).
+   - When `--ssh-host <host>` is used, start the preview server on `<host>` using `ssh -n`, `;` (NEVER `cd <dir> && nohup ... &`, where `&&` binds tighter than `&` and keeps `sshd` stdout/stderr open forever), `setsid`, and explicit `</dev/null >/log 2>&1 &` with `NotificationTimeoutSeconds: 60`:
+     ```bash
+     ssh -n <host> 'cd <worktree-dir> || exit 1; nohup setsid <server-cmd> </dev/null >/tmp/<repo>.log 2>&1 & echo $! > /tmp/<repo>.pid'
+     ```
+   - Forward the port locally using a ControlMaster SSH socket (`ssh -fN -M -S /tmp/afk-ui-ux-ssh-<repo>.sock -o ExitOnForwardFailure=yes -L <port>:127.0.0.1:<port> <host>`) so `chrome-devtools-mcp` can inspect `http://127.0.0.1:<port>`, then terminate both the remote preview server (`kill $(cat /tmp/<repo>.pid)`) and the SSH tunnel (`ssh -S /tmp/afk-ui-ux-ssh-<repo>.sock -O exit <host>`) during teardown.
+2. Navigate and interact using `chrome-devtools-mcp` (`new_page`, `navigate_page`, `resize_page`, `take_screenshot`, `take_snapshot`, `click`, `close_page`) — or project-local Playwright if already installed in `node_modules` — at mobile (`375x667`) and desktop (`1280x800`). Avoid running uninstalled global `npx playwright`, which blocks on interactive install prompts. Note: if `take_screenshot` rejects a `/tmp/...` `filePath` due to workspace-root restrictions, omit `filePath` and inspect the returned/offloaded image path with `read_file`.
 3. Click through primary navigation links, theme toggles, and interactive controls, capturing screenshots at each step.
 4. Inspect the screenshots with `read_file` and check the accessibility tree snapshot (`take_snapshot`).
 5. Stop the background preview server and delete temporary screenshot files after inspection.
