@@ -10,7 +10,7 @@ labels: needs-triage
 
 **What did it actually do?**
 
-<!-- Paste the agent's output or a transcript excerpt -->
+<!-- Paste the agent's output or a transcript excerpt. IMPORTANT: Redact secrets, tokens, API keys, emails, and personal data before pasting. -->
 
 **What did you expect instead?**
 

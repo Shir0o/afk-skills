@@ -33,6 +33,16 @@ _SENSITIVE_PATTERNS = (
         re.compile(r"\b(?:password|token|api[_-]?key)\s*[:=]\s*\S+", re.IGNORECASE),
         "[REDACTED]",
     ),
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+        ),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(r"\b(?:github_pat_[A-Za-z0-9_]+|ghs_[A-Za-z0-9_-]+)"),
+        "[REDACTED]",
+    ),
 )
 
 
@@ -377,7 +387,13 @@ def collect_steering_audit(include_raw: bool = False) -> None:
         print(f"- opencode.json: instructions={instructions} | disabled_mcp={len(disabled)} | backups={len(baks)}")
 
     sidecars = sorted(glob.glob(os.path.join(HOME, ".gemini/config/sidecars/*/sidecar.json")))
-    print(f"- sidecars ({len(sidecars)}): {[os.path.basename(os.path.dirname(s)) for s in sidecars]}")
+    if include_raw:
+        sidecar_names = [sanitize_text(os.path.basename(os.path.dirname(s))) for s in sidecars]
+    else:
+        sidecar_names = [
+            f"sha256:{fingerprint(os.path.basename(os.path.dirname(s)))}" for s in sidecars
+        ]
+    print(f"- sidecars ({len(sidecars)}): {sidecar_names}")
     print()
 
 
