@@ -66,6 +66,9 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
    - Ship **one** high-impact UI/UX improvement per run on a branch (`fix/ui-ux-<slug>` or `feat/ui-ux-<slug>`) with a conventional commit (`fix(ui): ...` or `feat(ui): ...`).
    - Run lightweight local static checks only (offload full project test suites to CI), watch CI (`gh pr checks <pr> --watch`, up to 3 auto-fix attempts), squash-merge, and advance Release Please / tag-triggered release workflows when configured.
 
+7. **Autonomous Follow-Up Triage & Judgment.**
+   - When non-blocking anomalies or follow-ups arise during CI, merge, or release (e.g., stuck `release-please.yml` / `autorelease: pending` PR, transient runner queue failure on a non-required check, or minor workflow flake), exercise judgment to either resolve them directly, verify-and-close as resolved, or escalate only human-only blockers rather than passively dumping raw follow-ups on the user.
+
 ---
 
 ## Phase 0 — Target Resolution, Discovery & Rotation (Orchestrator)
@@ -319,3 +322,9 @@ Standard unit tests can pass even when a screen is broken in practice—clipped 
 4. **Sync Checkout & Update State**:
    - Sync `$DEFAULT_BRANCH` (`git checkout "$DEFAULT_BRANCH" && git pull --ff-only origin "$DEFAULT_BRANCH"`), running inside `<remote-root>/<repo>` on `<host>` when `--ssh-host` is set (and syncing a local checkout only if one exists).
    - When running in multi-repo mode or when `--state-file` is provided, update `last_audited_at["<repo_name>"]` with the current ISO-8601 UTC timestamp in the state file.
+
+5. **Autonomous Follow-Up Triage**:
+   - Whenever a CI, release, or deployment anomaly surfaces during Phase 3, apply the following decision rule before reporting:
+     - **Act now** if the cause is clear, safe, reversible, and within granted tools/permissions, and before `--cutoff`: e.g., rerun a transient check, unblock a stuck `autorelease: pending` release (`gh release create` + `gh pr edit --remove-label "autorelease: pending" --add-label "autorelease: tagged"` + `gh run rerun`), or apply a minimal targeted fix.
+     - **Verify and close (no-op)** if the issue is a transient flake on a non-required check and the downstream release/deploy workflow already succeeded — verify the downstream run status and note it briefly as resolved.
+     - **Escalate to the user** only when human-only action is required: missing/expired secrets or PATs (e.g. `RELEASE_PLEASE_TOKEN`), third-party dashboard/billing/permission changes, or destructive/ambiguous decisions.
