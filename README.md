@@ -220,52 +220,54 @@ These workflows integrate with companion skill files from [Matt Pocock's enginee
 
 ## Installation
 
+> All downloads are pinned to immutable release tags and verified by SHA-256. Mutable branch URLs (`/main/`) are never used.
+
 ### 1. Install companion skills
 
 ```bash
+POCOCK_SKILLS_TAG=v1.3.2
+POCOCK_BASE="https://raw.githubusercontent.com/mattpocock/skills/${POCOCK_SKILLS_TAG}/skills/engineering"
+
 for skill in to-spec triage implement tdd code-review pr; do
-  mkdir -p .agents/skills/$skill
-  curl -fsSL "https://raw.githubusercontent.com/mattpocock/skills/main/skills/engineering/$skill/SKILL.md" \
-    -o .agents/skills/$skill/SKILL.md
+  mkdir -p ".agents/skills/$skill"
+  curl -fsSL "$POCOCK_BASE/$skill/SKILL.md" -o ".agents/skills/$skill/SKILL.md"
 done
+
+# Verify the pinned companion skills by SHA-256
+cat <<'EOF' | sha256sum -c -
+43ad9cf318e5e7d3d1fa360253a37021796dc87a0c2e595ad262661a10f85088  .agents/skills/to-spec/SKILL.md
+917b0baf74be583e74f110857ed45df2766617f75c00baf61fd136d7af515edf  .agents/skills/triage/SKILL.md
+483bdc4ccf4ac31d86ac7beeaa0d0db80313e71e120bb8c59b3196ae5decd53d  .agents/skills/implement/SKILL.md
+5505d25bbaa8fc14a79e4d20163936958992a2995b7f1dd1d6197edc9ed722e0  .agents/skills/tdd/SKILL.md
+9c921a8d88138a41401d8897ca1bb852088ab1b7b605cdd04edc13e3e8aab6dd  .agents/skills/code-review/SKILL.md
+ab63f1cf78647389edcd386c9427c5dfca27ed2836930c24773ffee834c19bcd  .agents/skills/pr/SKILL.md
+EOF
 ```
 
 ### 2. Install AFK Skills
 
 ```bash
-# Install afk-ship
-mkdir -p .agents/skills/afk-ship
-curl -fsSL https://raw.githubusercontent.com/Shir0o/afk-skills/main/skills/afk-ship/SKILL.md \
-  -o .agents/skills/afk-ship/SKILL.md
+AFK_VERSION=v1.0.0
+AFK_BASE="https://raw.githubusercontent.com/Shir0o/afk-skills/${AFK_VERSION}"
+AFK_SKILLS="afk-ship afk-single-issue afk-issue-loop afk-ui-ux-loop afk-email-triage afk-security-scan afk-retro repo-standards"
 
-# Install afk-single-issue
-mkdir -p .agents/skills/afk-single-issue
-curl -fsSL https://raw.githubusercontent.com/Shir0o/afk-skills/main/skills/afk-single-issue/SKILL.md \
-  -o .agents/skills/afk-single-issue/SKILL.md
+for skill in $AFK_SKILLS; do
+  mkdir -p ".agents/skills/$skill"
+  curl -fsSL "$AFK_BASE/skills/$skill/SKILL.md" -o ".agents/skills/$skill/SKILL.md"
+done
 
-# Install afk-issue-loop
-mkdir -p .agents/skills/afk-issue-loop
-curl -fsSL https://raw.githubusercontent.com/Shir0o/afk-skills/main/skills/afk-issue-loop/SKILL.md \
-  -o .agents/skills/afk-issue-loop/SKILL.md
-
-# Install afk-ui-ux-loop
-mkdir -p .agents/skills/afk-ui-ux-loop
-curl -fsSL https://raw.githubusercontent.com/Shir0o/afk-skills/main/skills/afk-ui-ux-loop/SKILL.md \
-  -o .agents/skills/afk-ui-ux-loop/SKILL.md
-
-# Install afk-email-triage
-mkdir -p .agents/skills/afk-email-triage
-curl -fsSL https://raw.githubusercontent.com/Shir0o/afk-skills/main/skills/afk-email-triage/SKILL.md \
-  -o .agents/skills/afk-email-triage/SKILL.md
-
-# Install afk-retro
+# afk-retro also ships an executable telemetry helper
 mkdir -p .agents/skills/afk-retro/scripts
-curl -fsSL https://raw.githubusercontent.com/Shir0o/afk-skills/main/skills/afk-retro/SKILL.md \
-  -o .agents/skills/afk-retro/SKILL.md
-curl -fsSL https://raw.githubusercontent.com/Shir0o/afk-skills/main/skills/afk-retro/scripts/collect_telemetry.py \
+curl -fsSL "$AFK_BASE/skills/afk-retro/scripts/collect_telemetry.py" \
   -o .agents/skills/afk-retro/scripts/collect_telemetry.py
 chmod +x .agents/skills/afk-retro/scripts/collect_telemetry.py
+
+# Verify every downloaded AFK file against the pinned SHA-256 manifest
+curl -fsSL "$AFK_BASE/SHA256SUMS" -o .agents/skills/afk-skills.SHA256SUMS
+sha256sum -c .agents/skills/afk-skills.SHA256SUMS
 ```
+
+> On macOS, use `shasum -a 256 -c` in place of `sha256sum -c`.
 
 ---
 

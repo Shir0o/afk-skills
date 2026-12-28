@@ -1,0 +1,9 @@
+fbd022f341c326cbb406e23db6259de28f51c0c21294e79a2f35299051d85f87  .agents/skills/afk-email-triage/SKILL.md
+1e4c32ee75129a9acfbabb4cfd2d4cc224853d2af15360c9f600c5a97178bc4e  .agents/skills/afk-issue-loop/SKILL.md
+b131dff93b906d61cdae64d1e982d33108088b4d6d19ed1beba363f528dcc0a9  .agents/skills/afk-retro/SKILL.md
+4f8f67d68f7a32ab3eecba7e80cf3cad491b3d4411d243beba3a8e1ed4817802  .agents/skills/afk-retro/scripts/collect_telemetry.py
+af15f18e0f1f8ba1379222d2843bbdf19f8e3c88d2f7515c8c1a09e58dfbe3e4  .agents/skills/afk-security-scan/SKILL.md
+da01027add8477d49529a880ea5e9baf383f8df833bb4be90e1079bffd175293  .agents/skills/afk-ship/SKILL.md
+b81997e2e78c0cf26e1dbb4802feaf9620c195e94808c8bc5a2896397c6ddb57  .agents/skills/afk-single-issue/SKILL.md
+db12111658e254b16893c63029c78795e1b1c265a384052442e6ab829f69b021  .agents/skills/afk-ui-ux-loop/SKILL.md
+d99dc04eae58618701861037b9078b969801c71dfcd03b297a47bfffda99ef0e  .agents/skills/repo-standards/SKILL.md
