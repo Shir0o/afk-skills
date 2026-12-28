@@ -63,6 +63,11 @@ class HelperTests(unittest.TestCase):
             ("password=hunter2", "hunter2"),
             ("token: s3cr3t", "s3cr3t"),
             ("api_key = abc123", "abc123"),
+            ("access_token=abc123", "abc123"),
+            ("refresh_token=def456", "def456"),
+            ("client_secret=ghi789", "ghi789"),
+            ("secret=jkl012", "jkl012"),
+            ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
         ]
         for text, secret in cases:
             out = mod.sanitize_text(text)
@@ -74,6 +79,20 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(mod.sanitize_path(f"{home}/repos/app"), "~/repos/app")
         self.assertEqual(mod.sanitize_path(home), "~")
         self.assertEqual(mod.sanitize_path("/tmp/x"), "/tmp/x")
+
+    def test_sanitize_scrubs_foreign_home_paths(self):
+        cases = [
+            ("/home/other/repos/app", "other", "~/repos/app"),
+            ("/Users/other/repos/app", "other", "~/repos/app"),
+            (r"C:\Users\other\repos\app", "other", r"~\repos\app"),
+        ]
+        for text, user, expected in cases:
+            out_text = mod.sanitize_text(text)
+            self.assertNotIn(user, out_text)
+            self.assertNotIn(text, out_text)
+            self.assertIn("~", out_text)
+            out_path = mod.sanitize_path(text)
+            self.assertEqual(out_path, expected)
 
 
 class CollectorTests(unittest.TestCase):

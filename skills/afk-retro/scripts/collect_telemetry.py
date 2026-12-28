@@ -22,7 +22,7 @@ _SENSITIVE_PATTERNS = (
         "[REDACTED]",
     ),
     (
-        re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE),
+        re.compile(r"\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE),
         "[REDACTED]",
     ),
     (
@@ -30,7 +30,10 @@ _SENSITIVE_PATTERNS = (
         "[REDACTED]",
     ),
     (
-        re.compile(r"\b(?:password|token|api[_-]?key)\s*[:=]\s*\S+", re.IGNORECASE),
+        re.compile(
+            r"\b[A-Za-z0-9_-]*(?:token|secret|password|api[_-]?key)[A-Za-z0-9_-]*\s*[:=]\s*\S+",
+            re.IGNORECASE,
+        ),
         "[REDACTED]",
     ),
     (
@@ -54,6 +57,12 @@ def fingerprint(value: str) -> str:
     return digest[:16]
 
 
+_FOREIGN_HOME_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:[A-Za-z]:\\Users\\[^\\\s]+|/(?:home|Users)/[^/\s]+|/root)(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+
+
 def sanitize_text(value: str, max_len: int = 140) -> str:
     """Collapse whitespace, strip home-directory prefixes, redact secrets, and truncate."""
     text = " ".join(str(value).split())
@@ -69,6 +78,7 @@ def sanitize_text(value: str, max_len: int = 140) -> str:
             prefixes.add(stripped)
     for prefix in sorted((p for p in prefixes if p), key=len, reverse=True):
         text = text.replace(prefix, "~")
+    text = _FOREIGN_HOME_RE.sub("~", text)
     for pattern, replacement in _SENSITIVE_PATTERNS:
         text = pattern.sub(replacement, text)
     return text[:max_len]
@@ -83,7 +93,7 @@ def sanitize_path(path: str) -> str:
         return "~"
     if expanded.startswith(HOME + os.sep):
         return "~" + expanded[len(HOME):]
-    return str(path)
+    return _FOREIGN_HOME_RE.sub("~", str(path))
 
 
 def format_excerpts(items: list, include_raw: bool) -> list:
@@ -381,7 +391,7 @@ def collect_steering_audit(include_raw: bool = False) -> None:
         baks = glob.glob(os.path.join(HOME, ".config/opencode/opencode.json.bak*"))
         raw_instructions = cfg.get("instructions", []) or []
         if include_raw:
-            instructions = [sanitize_path(item) for item in raw_instructions]
+            instructions = [sanitize_text(sanitize_path(item)) for item in raw_instructions]
         else:
             instructions = [f"sha256:{fingerprint(item)}" for item in raw_instructions]
         print(f"- opencode.json: instructions={instructions} | disabled_mcp={len(disabled)} | backups={len(baks)}")
