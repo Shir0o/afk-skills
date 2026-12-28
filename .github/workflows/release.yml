@@ -1,0 +1,33 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify SHA256SUMS
+        run: python3 scripts/update_sha256sums.py --check
+
+      - name: Verify README pins this release tag
+        run: grep -Fxq "AFK_VERSION=${GITHUB_REF_NAME}" README.md
+
+      - name: Run pinned install docs tests
+        run: python3 -m unittest scripts/test_install_docs.py
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || \
+            gh release create "${GITHUB_REF_NAME}" SHA256SUMS \
+              --title "${GITHUB_REF_NAME}" \
+              --notes "Pinned install commands and SHA-256 manifest for ${GITHUB_REF_NAME}."

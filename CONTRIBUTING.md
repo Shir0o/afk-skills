@@ -46,6 +46,30 @@ cp skills/<skill-name>/SKILL.md /path/to/your/agent/skills/<skill-name>/SKILL.md
 
 Then run it in a repo that has the dependency skills installed.
 
+## Releasing a new version
+
+`README.md` install commands pin immutable tags and verify SHA-256 checksums, so each release must publish a tag whose contents match the manifest and the pinned snippets.
+
+1. Update the pinned version in `README.md` (`AFK_VERSION=vX.Y.Z`).
+2. Refresh the checksum manifest:
+   ```bash
+   python3 scripts/update_sha256sums.py
+   ```
+3. Verify locally:
+   ```bash
+   python3 scripts/update_sha256sums.py --check
+   python3 -m unittest scripts/test_install_docs.py
+   ```
+4. Commit both files, create the annotated tag, and push them:
+   ```bash
+   git commit -am "chore(release): vX.Y.Z"
+   git tag -a vX.Y.Z -m "vX.Y.Z"
+   git push origin main vX.Y.Z
+   ```
+5. The `Release` workflow verifies `SHA256SUMS` and the README pin, then publishes the GitHub release with `SHA256SUMS` attached. Run the README install snippet to confirm it succeeds against the new tag.
+
+Never move or edit a published tag; release a new version instead.
+
 ## Dependency skills
 
 This workflow calls into four skills from Matt Pocock's suite. If you find a bug that originates in one of those skills, please open an issue in the appropriate repo rather than here.
