@@ -74,6 +74,40 @@ class HelperTests(unittest.TestCase):
             self.assertNotIn(secret, out, text)
             self.assertIn("[REDACTED]", out, text)
 
+    def test_sanitize_text_redacts_json_quoted_secrets(self):
+        cases = [
+            ('{"password": "synthetic-pass-1"}', "synthetic-pass-1"),
+            ('"access_token": "synthetic-token-1"', "synthetic-token-1"),
+            ('password: "synthetic-pass-2"', "synthetic-pass-2"),
+        ]
+        for text, secret in cases:
+            out = mod.sanitize_text(text)
+            self.assertNotIn(secret, out, text)
+            self.assertIn("[REDACTED]", out, text)
+
+    def test_sanitize_text_redacts_pii_numbers(self):
+        cases = [
+            ("call +1 (415) 555-2671", "555-2671"),
+            ("call 415-555-2671", "415-555-2671"),
+            ("call +44 20 7946 0958", "7946 0958"),
+            ("ssn 123-45-6789", "123-45-6789"),
+            ("card 4111 1111 1111 1111", "4111 1111 1111 1111"),
+        ]
+        for text, pii in cases:
+            out = mod.sanitize_text(text)
+            self.assertNotIn(pii, out, text)
+            self.assertIn("[REDACTED]", out, text)
+
+    def test_sanitize_text_ignores_timestamps_versions_hashes_short_numbers(self):
+        cases = [
+            "2027-01-01 12:34:56",
+            "version 1.2.3.4",
+            "sha 0123456789abcdef0123456789abcdef01234567",
+            "order 123456789012",
+        ]
+        for text in cases:
+            self.assertNotIn("[REDACTED]", mod.sanitize_text(text), text)
+
     def test_sanitize_path_collapses_home(self):
         home = os.path.expanduser("~")
         self.assertEqual(mod.sanitize_path(f"{home}/repos/app"), "~/repos/app")
@@ -136,6 +170,19 @@ class CollectorTests(unittest.TestCase):
         self.assertIn("first_prompt:", out)
         self.assertNotIn(self.home, out)
         self.assertIn("~/secret.txt", out)
+
+    def test_antigravity_include_raw_redacts_long_pem_before_truncation(self):
+        logs = os.path.join(self.home, ".gemini/antigravity/brain/abc123/.system_generated/logs")
+        os.makedirs(logs)
+        pem = "-----BEGIN TEST PRIVATE KEY-----\n" + "Q" * 180 + "\n-----END TEST PRIVATE KEY-----"
+        with open(os.path.join(logs, "transcript.jsonl"), "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "prompt"}) + "\n")
+            f.write(json.dumps({"type": "ERROR_MESSAGE", "content": "error: " + pem}) + "\n")
+
+        out = self._capture(lambda: mod.collect_antigravity(limit=1, include_raw=True))
+        self.assertIn("[REDACTED]", out)
+        self.assertNotIn("QQQQQQQQQQ", out)
+        self.assertNotIn("BEGIN TEST PRIVATE KEY", out)
 
     def test_opencode_redacts_title_directory_and_errors_by_default(self):
         db_dir = os.path.join(self.home, ".local/share/opencode")

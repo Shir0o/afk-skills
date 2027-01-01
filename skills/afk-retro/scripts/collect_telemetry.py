@@ -31,7 +31,7 @@ _SENSITIVE_PATTERNS = (
     ),
     (
         re.compile(
-            r"\b[A-Za-z0-9_-]*(?:token|secret|password|api[_-]?key)[A-Za-z0-9_-]*\s*[:=]\s*\S+",
+            r"\b[A-Za-z0-9_-]*(?:token|secret|password|api[_-]?key)[A-Za-z0-9_-]*[\"']?\s*[:=]\s*[\"']?\S+",
             re.IGNORECASE,
         ),
         "[REDACTED]",
@@ -44,6 +44,24 @@ _SENSITIVE_PATTERNS = (
     ),
     (
         re.compile(r"\b(?:github_pat_[A-Za-z0-9_]+|ghs_[A-Za-z0-9_-]+)"),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"(?<![\w.-])"
+            r"(?:\+\d{1,3}[\s.-]?)?"
+            r"(?:\(\d{2,4}\)[\s.-]?|\d{2,3}[\s.-])"
+            r"\d{3,4}[\s.-]\d{3,4}"
+            r"(?![\w.-])"
+        ),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(r"(?<![\w.-])(?:\d[ -]?){12,18}\d(?![\w.-])"),
         "[REDACTED]",
     ),
 )
@@ -140,22 +158,22 @@ def collect_antigravity(
                 if t == "USER_INPUT":
                     c = str(d.get("content") or "").strip().replace("\n", " ")
                     if c:
-                        user_msgs.append(c[:140])
+                        user_msgs.append(c)
                 for tc in d.get("tool_calls") or []:
                     name = tc.get("name") or "?"
                     tools[name] += 1
                     if name == "invoke_subagent":
                         sub_spawns += 1
                 if t == "ERROR_MESSAGE":
-                    errors.append(f"ERROR_MESSAGE: {str(d.get('content') or d.get('error') or '')[:140].replace(chr(10), ' ')}")
+                    errors.append(f"ERROR_MESSAGE: {str(d.get('content') or d.get('error') or '').replace(chr(10), ' ')}")
                 elif t == "GENERIC":
                     c = str(d.get("content") or "")
                     if "Encountered error in step execution" in c:
                         idx = c.find("Encountered error")
-                        errors.append(f"STEP_ERR: {c[idx:idx+140].replace(chr(10), ' ')}")
+                        errors.append(f"STEP_ERR: {c[idx:].replace(chr(10), ' ')}")
                     elif "Command exited with code" in c and "code 0" not in c:
                         idx = c.find("Command exited with code")
-                        errors.append(f"CMD_FAIL: {c[idx:idx+140].replace(chr(10), ' ')}")
+                        errors.append(f"CMD_FAIL: {c[idx:].replace(chr(10), ' ')}")
         if not user_msgs:
             continue
         found += 1
@@ -249,7 +267,7 @@ def collect_opencode(limit: int, cutoff_ts: float = 0.0, include_raw: bool = Fal
                 if any(k in cmd for k in ["flutter test", "npm test", "pytest", "vitest", "jest"]):
                     local_tests += 1
             if st.get("status") == "error" or st.get("error"):
-                errors.append(f"{tname}: {str(st.get('error') or out)[:120].replace(chr(10), ' ')}")
+                errors.append(f"{tname}: {str(st.get('error') or out).replace(chr(10), ' ')}")
 
         rendered_dir = sanitize_path(directory) if include_raw else f"fp:sha256:{fingerprint(directory)}"
         print(f"- [{idx}] {ts} | {sid[:14]} | dir={rendered_dir} | tok={(tin or 0)//1000}k/{(tcache or 0)//1000}k/{(tout or 0)//1000}k")
@@ -355,7 +373,7 @@ def collect_claude_code(limit: int, cutoff_ts: float = 0.0, include_raw: bool = 
                                     anti["auto_merge_fails"] += 1
                                 if "Commit title rejected" in rstr:
                                     anti["commitlint_rejects"] += 1
-                                all_errors.append(f"[{proj}] {rstr[:120].replace(chr(10), ' ')}")
+                                all_errors.append(f"[{proj}] {rstr.replace(chr(10), ' ')}")
         rendered_proj = sanitize_text(proj) if include_raw else f"fp:sha256:{fingerprint(proj)}"
         print(f"- [{idx}] {ts[:16]} | {sz//1024}KB | {rendered_proj} | tok={in_tok//1000}k/{cache_r//1000}k/{out_tok//1000}k | errs={errs} | tools={dict(tools.most_common(5))}")
 
