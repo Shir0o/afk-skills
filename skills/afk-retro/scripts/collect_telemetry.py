@@ -114,6 +114,52 @@ def sanitize_path(path: str) -> str:
     return _FOREIGN_HOME_RE.sub("~", str(path))
 
 
+_TEST_RUNNER_RE = re.compile(r"\b(?:flutter\s+test|npm\s+test|pytest|vitest|jest)\b")
+_TEST_FILE_EXTS = (".dart", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+
+
+def classify_local_test(cmd: str) -> str | None:
+    """Classify a shell command as 'targeted' (single file), 'full' (suite), or None."""
+    m = _TEST_RUNNER_RE.search(cmd)
+    if not m:
+        return None
+    tail = cmd[m.end():]
+    tail = re.split(r"&&|\|\||[;|]", tail, maxsplit=1)[0]
+    for tok in tail.split():
+        tok = tok.strip("\"'")
+        if not tok or tok.startswith("-") or tok == "run":
+            continue
+        if (
+            "/" in tok
+            or tok.endswith(_TEST_FILE_EXTS)
+            or tok.startswith("test_")
+            or any(tag in tok for tag in ("_test.", ".test.", ".spec."))
+        ):
+            return "targeted"
+    return "full"
+
+
+def categorize_error(text: str) -> str:
+    """Map an error string to a safe static category label without exposing raw text."""
+    if "stream reading error" in text or "API error" in text:
+        return "api_stream"
+    if any(k in text for k in ("Connection reset", "port 22", "Permission denied (publickey)", "ssh:")):
+        return "ssh_conn"
+    if any(k in text for k in ("command not found", "code 127", "exit code 127")):
+        return "cmd_not_found"
+    if "cc-plugin-privacy" in text:
+        return "privacy_block"
+    if "Auto merge is not allowed" in text:
+        return "auto_merge"
+    if "Commit title rejected" in text:
+        return "commitlint"
+    if "CMD_FAIL:" in text or "Command exited with code" in text:
+        return "cmd_fail"
+    if "STEP_ERR:" in text or "Encountered error" in text:
+        return "step_err"
+    return "other"
+
+
 def format_excerpts(items: list, include_raw: bool) -> list:
     """Default to fingerprints; only emit sanitized excerpts when opted in."""
     if include_raw:
@@ -184,7 +230,9 @@ def collect_antigravity(
         else:
             print(f"  prompt_fp: sha256:{fingerprint(user_msgs[0])}")
         if errors:
+            err_cats = Counter(categorize_error(e) for e in errors)
             print(f"  errors ({len(errors)}): {format_excerpts(errors[:3], include_raw)}")
+            print(f"  error_categories: {dict(err_cats.most_common())}")
         if found >= limit:
             break
     if found == 0:
@@ -245,7 +293,8 @@ def collect_opencode(limit: int, cutoff_ts: float = 0.0, include_raw: bool = Fal
         ).fetchall()
         tools = Counter()
         sleeps = 0
-        local_tests = 0
+        local_tests_full = 0
+        local_tests_targeted = 0
         shell_cd = 0
         errors = []
         for (pdata,) in parts:
@@ -264,20 +313,29 @@ def collect_opencode(limit: int, cutoff_ts: float = 0.0, include_raw: bool = Fal
                     shell_cd += 1
                 if "sleep " in cmd:
                     sleeps += 1
-                if any(k in cmd for k in ["flutter test", "npm test", "pytest", "vitest", "jest"]):
-                    local_tests += 1
+                test_kind = classify_local_test(cmd)
+                if test_kind == "full":
+                    local_tests_full += 1
+                elif test_kind == "targeted":
+                    local_tests_targeted += 1
             if st.get("status") == "error" or st.get("error"):
                 errors.append(f"{tname}: {str(st.get('error') or out).replace(chr(10), ' ')}")
 
+        local_tests = local_tests_full + local_tests_targeted
         rendered_dir = sanitize_path(directory) if include_raw else f"fp:sha256:{fingerprint(directory)}"
         print(f"- [{idx}] {ts} | {sid[:14]} | dir={rendered_dir} | tok={(tin or 0)//1000}k/{(tcache or 0)//1000}k/{(tout or 0)//1000}k")
         if include_raw:
             print(f"  title: {sanitize_text(title)}")
         else:
             print(f"  title_fp: sha256:{fingerprint(title)}")
-        print(f"  tools ({sum(tools.values())}): {dict(tools.most_common(6))} | sleeps={sleeps} | local_tests={local_tests} | shell_cd={shell_cd}")
+        print(
+            f"  tools ({sum(tools.values())}): {dict(tools.most_common(6))} | sleeps={sleeps} | "
+            f"local_tests={local_tests} (full={local_tests_full}, targeted={local_tests_targeted}) | shell_cd={shell_cd}"
+        )
         if errors:
+            err_cats = Counter(categorize_error(e) for e in errors)
             print(f"  errors ({len(errors)}): {format_excerpts(errors[:3], include_raw)}")
+            print(f"  error_categories: {dict(err_cats.most_common())}")
     conn.close()
     print()
 
@@ -327,6 +385,7 @@ def collect_claude_code(limit: int, cutoff_ts: float = 0.0, include_raw: bool = 
     for idx, (ts, sz, p) in enumerate(cc_files[:limit], 1):
         proj = os.path.basename(os.path.dirname(p))[-45:]
         tools = Counter()
+        sess_anti = Counter()
         in_tok = out_tok = cache_r = 0
         errs = 0
         with open(p, errors="ignore") as f:
@@ -351,14 +410,22 @@ def collect_claude_code(limit: int, cutoff_ts: float = 0.0, include_raw: bool = 
                                 cmd = (blk.get("input") or {}).get("command", "")
                                 if "sleep " in cmd:
                                     anti["sleep"] += 1
+                                    sess_anti["sleep"] += 1
                                 if any(k in cmd for k in ["cat ", "head ", "tail ", "sed -n"]):
                                     anti["bash_file_read"] += 1
+                                    sess_anti["bash_file_read"] += 1
                                 if any(k in cmd for k in ["grep ", "rg ", "find "]):
                                     anti["bash_search"] += 1
-                                if any(k in cmd for k in ["flutter test", "npm test", "pytest", "jest", "vitest"]):
+                                    sess_anti["bash_search"] += 1
+                                test_kind = classify_local_test(cmd)
+                                if test_kind:
                                     anti["local_tests"] += 1
+                                    sess_anti["local_tests"] += 1
+                                    anti[f"local_tests_{test_kind}"] += 1
+                                    sess_anti[f"local_tests_{test_kind}"] += 1
                                 if "gh pr merge" in cmd and "--auto" in cmd:
                                     anti["gh_auto_merge"] += 1
+                                    sess_anti["gh_auto_merge"] += 1
                 elif dtype == "user":
                     c = msg.get("content")
                     if isinstance(c, list):
@@ -369,18 +436,24 @@ def collect_claude_code(limit: int, cutoff_ts: float = 0.0, include_raw: bool = 
                                 rstr = rc if isinstance(rc, str) else json.dumps(rc)
                                 if "cc-plugin-privacy" in rstr:
                                     anti["privacy_blocks"] += 1
+                                    sess_anti["privacy_blocks"] += 1
                                 if "Auto merge is not allowed" in rstr:
                                     anti["auto_merge_fails"] += 1
+                                    sess_anti["auto_merge_fails"] += 1
                                 if "Commit title rejected" in rstr:
                                     anti["commitlint_rejects"] += 1
+                                    sess_anti["commitlint_rejects"] += 1
                                 all_errors.append(f"[{proj}] {rstr.replace(chr(10), ' ')}")
         rendered_proj = sanitize_text(proj) if include_raw else f"fp:sha256:{fingerprint(proj)}"
-        print(f"- [{idx}] {ts[:16]} | {sz//1024}KB | {rendered_proj} | tok={in_tok//1000}k/{cache_r//1000}k/{out_tok//1000}k | errs={errs} | tools={dict(tools.most_common(5))}")
+        anti_suffix = f" | anti={dict(sess_anti)}" if sess_anti else ""
+        print(f"- [{idx}] {ts[:16]} | {sz//1024}KB | {rendered_proj} | tok={in_tok//1000}k/{cache_r//1000}k/{out_tok//1000}k | errs={errs} | tools={dict(tools.most_common(5))}{anti_suffix}")
 
     print(f"- aggregate_tools: {dict(agg_tools.most_common(8))}")
     print(f"- anti_patterns: {dict(anti)}")
     if all_errors:
+        err_cats = Counter(categorize_error(e) for e in all_errors)
         print(f"- sample_errors ({len(all_errors)} total): {format_excerpts(all_errors[:5], include_raw)}")
+        print(f"- error_categories: {dict(err_cats.most_common())}")
     print()
 
 
