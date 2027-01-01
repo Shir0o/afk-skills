@@ -129,6 +129,26 @@ class HelperTests(unittest.TestCase):
             self.assertEqual(out_path, expected)
 
 
+    def test_classify_local_test(self):
+        self.assertEqual(mod.classify_local_test("flutter test"), "full")
+        self.assertEqual(mod.classify_local_test("flutter test --reporter expanded"), "full")
+        self.assertEqual(mod.classify_local_test("flutter test test/foo_test.dart"), "targeted")
+        self.assertEqual(mod.classify_local_test("pytest tests/test_auth.py -q"), "targeted")
+        self.assertEqual(mod.classify_local_test("pytest -k auth"), "full")
+        self.assertEqual(mod.classify_local_test("vitest run src/app.spec.ts"), "targeted")
+        self.assertEqual(mod.classify_local_test("npm test -- foo.test.js"), "targeted")
+        self.assertIsNone(mod.classify_local_test("dart analyze"))
+
+    def test_categorize_error(self):
+        self.assertEqual(mod.categorize_error("ERROR_MESSAGE: API error (attempt 1): stream reading error"), "api_stream")
+        self.assertEqual(mod.categorize_error("CMD_FAIL: Connection reset by host port 22"), "ssh_conn")
+        self.assertEqual(mod.categorize_error("CMD_FAIL: Command exited with code 127 zsh: command not found: gh"), "cmd_not_found")
+        self.assertEqual(mod.categorize_error("blocked by cc-plugin-privacy"), "privacy_block")
+        self.assertEqual(mod.categorize_error("CMD_FAIL: Command exited with code 1"), "cmd_fail")
+        self.assertEqual(mod.categorize_error("STEP_ERR: Encountered error in step execution"), "step_err")
+        self.assertEqual(mod.categorize_error("unexpected failure"), "other")
+
+
 class CollectorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -159,6 +179,7 @@ class CollectorTests(unittest.TestCase):
         self.assertIn("prompt_fp: sha256:", out)
         self.assertIn("errors (1): [", out)
         self.assertIn("'sha256:", out)
+        self.assertIn("error_categories: {'other': 1}", out)
 
     def test_antigravity_include_raw_still_scrubs_home(self):
         logs = os.path.join(self.home, ".gemini/antigravity/brain/abc123/.system_generated/logs")
@@ -205,6 +226,10 @@ class CollectorTests(unittest.TestCase):
             "INSERT INTO session_part VALUES (?, ?, ?, ?)",
             ("sess1234567890", "tool", 1, json.dumps(part)),
         )
+        t_full = {"tool": "shell", "state": {"input": {"command": "flutter test"}}}
+        t_one = {"tool": "shell", "state": {"input": {"command": "flutter test test/widget_test.dart"}}}
+        conn.execute("INSERT INTO session_part VALUES (?, ?, ?, ?)", ("sess1234567890", "tool", 2, json.dumps(t_full)))
+        conn.execute("INSERT INTO session_part VALUES (?, ?, ?, ?)", ("sess1234567890", "tool", 3, json.dumps(t_one)))
         conn.commit()
         conn.close()
 
@@ -216,8 +241,10 @@ class CollectorTests(unittest.TestCase):
         self.assertNotIn(self.home, out)
         self.assertIn("title_fp: sha256:", out)
         self.assertIn("dir=fp:sha256:", out)
+        self.assertIn("local_tests=2 (full=1, targeted=1)", out)
         self.assertIn("errors (1): [", out)
         self.assertIn("'sha256:", out)
+        self.assertIn("error_categories: {'other': 1}", out)
 
     def test_claude_code_redacts_errors_and_project_by_default(self):
         proj_dir = os.path.join(self.home, ".claude/projects/-home-user-SECRET_PROJECT")
@@ -239,7 +266,19 @@ class CollectorTests(unittest.TestCase):
                 }
             )
         ]
-        lines.append(json.dumps({"type": "assistant", "message": {"content": "x" * 6000}}))
+        lines.append(
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {"type": "tool_use", "name": "Bash", "input": {"command": "flutter test test/a_test.dart"}},
+                            {"type": "text", "text": "x" * 6000},
+                        ]
+                    },
+                }
+            )
+        )
         with open(path, "w") as f:
             f.write("\n".join(lines) + "\n")
 
@@ -247,8 +286,10 @@ class CollectorTests(unittest.TestCase):
         self.assertNotIn("SECRET_CLAUDE_ERROR", out)
         self.assertNotIn("SECRET_PROJECT", out)
         self.assertNotIn(self.home, out)
+        self.assertIn("anti={'local_tests': 1, 'local_tests_targeted': 1}", out)
         self.assertIn("sample_errors (1 total): [", out)
         self.assertIn("'sha256:", out)
+        self.assertIn("- error_categories: {'other': 1}", out)
 
     def test_steering_audit_redacts_instructions_by_default(self):
         cfg_dir = os.path.join(self.home, ".config/opencode")
